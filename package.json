@@ -1,1 +1,13 @@
-{"name":"bitacorner-vercel-preview","version":"1.0.0","private":true,"type":"module","scripts":{"dev":"vite --host 0.0.0.0"},"devDependencies":{"vite":"^6.0.0"}}
+{
+  "name": "bitacorner-preview",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}
