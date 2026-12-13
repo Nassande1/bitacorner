@@ -1,5 +1,5 @@
 {
   "name": "Bitacorner",
   "description": "Meet people who know. Discover creators, experts, and professionals across various categories.",
-  "capabilities": []
+  "capabilities": ["ai-studio-agent"]
 }
