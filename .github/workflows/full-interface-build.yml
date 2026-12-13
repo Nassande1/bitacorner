@@ -1,0 +1,38 @@
+name: Full interface build check
+on:
+  push:
+    branches: [full-interface-build-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Reconstruct and verify staged source
+        shell: bash
+        run: |
+          cat build-input/part-*.txt | base64 -d > /tmp/bitacorner-frontend.zip
+          echo 'a3653706f5b15fffee9a14a076ed156c4215dc3d5d66fe7c71e2dee74ab9deb8  /tmp/bitacorner-frontend.zip' | sha256sum -c -
+          mkdir -p /tmp/bitacorner-frontend/server
+          unzip -q /tmp/bitacorner-frontend.zip -d /tmp/bitacorner-frontend
+          cat build-input/router-*.txt | base64 -d > /tmp/bitacorner-frontend/server/bitacornerVideoRouter.mjs
+          echo '0da544553556a64c2a5ad760fba9975b74ed0bb8f0a205bba58af1cc9d2aeb01  /tmp/bitacorner-frontend/server/bitacornerVideoRouter.mjs' | sha256sum -c -
+      - name: Install frontend dependencies
+        working-directory: /tmp/bitacorner-frontend
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Build frontend
+        working-directory: /tmp/bitacorner-frontend
+        run: npm run build
+      - name: Save build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bitacorner-frontend-build
+          path: /tmp/bitacorner-frontend/dist/
+          if-no-files-found: error
+          retention-days: 7
