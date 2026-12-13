@@ -1,0 +1,50 @@
+name: Recreated Bitacorner validation
+on:
+  push:
+    branches:
+      - bitacorner-recreated-validation-20261213
+    paths:
+      - validation/bitacorner-chat-recreated/build-input/.bitacorner-recreated-source.zip
+      - .github/workflows/recreated-bitacorner-validation.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: recreated-bitacorner-validation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify and unpack reviewed source
+        env:
+          EXPECTED_SHA256: e2191140ef618524585c61d42613e9d4cb08d4f5de2989016a0a662e440d8a61
+        run: |
+          archive="$GITHUB_WORKSPACE/validation/bitacorner-chat-recreated/build-input/.bitacorner-recreated-source.zip"
+          echo "$EXPECTED_SHA256  $archive" | sha256sum --check -
+          mkdir -p "$RUNNER_TEMP/bitacorner-recreated"
+          unzip -q "$archive" -d "$RUNNER_TEMP/bitacorner-recreated"
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/bitacorner-recreated
+        run: npm install --no-audit --no-fund
+      - name: Run chat tests
+        working-directory: ${{ runner.temp }}/bitacorner-recreated
+        run: npm run test:chat
+      - name: Run TypeScript and security-rule lint
+        working-directory: ${{ runner.temp }}/bitacorner-recreated
+        run: npm run lint
+      - name: Build production assets
+        working-directory: ${{ runner.temp }}/bitacorner-recreated
+        run: npm run build
+      - name: Save build output for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: bitacorner-recreated-dist
+          path: ${{ runner.temp }}/bitacorner-recreated/dist
+          if-no-files-found: error
+          retention-days: 7
