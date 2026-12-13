@@ -1,0 +1,1 @@
+This branch stages the existing AI Studio project, not a separate application.
