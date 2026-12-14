@@ -313,8 +313,12 @@ export async function signInWithGoogle(): Promise<'popup' | 'redirect'> {
         ? String((error as { code?: unknown }).code)
         : '';
     const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+    const isSameOriginAuth =
+      typeof window !== 'undefined' &&
+      auth.app.options.authDomain === window.location.hostname.toLowerCase();
     if (
       isTopLevelWindow &&
+      isSameOriginAuth &&
       (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
     ) {
       await signInWithRedirect(auth, googleProvider);
