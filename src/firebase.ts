@@ -18,7 +18,7 @@ const customHost =
   typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
 const resolvedFirebaseConfig =
   customHost === 'bitacorn.cfd' || customHost === 'www.bitacorn.cfd'
-    ? { ...firebaseConfig, authDomain: 'bitacorn.cfd' }
+    ? { ...firebaseConfig, authDomain: customHost }
     : firebaseConfig;
 
 const app = getApps().length ? getApp() : initializeApp(resolvedFirebaseConfig);

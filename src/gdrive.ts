@@ -159,8 +159,17 @@ export async function connectGoogleDrive(target: 'personal' | 'admin' = 'persona
       window.clearTimeout(timeoutId);
     };
 
+    let expectedApiOrigin = window.location.origin;
+    if (API_BASE) {
+      try {
+        expectedApiOrigin = new URL(API_BASE, window.location.origin).origin;
+      } catch {
+        // Keep current origin fallback
+      }
+    }
+
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      if (event.origin !== window.location.origin && event.origin !== expectedApiOrigin) return;
       if (event.source && event.source !== popup) return;
       const msg = event.data as { type?: string; error?: string } | null;
       if (!msg || typeof msg !== 'object') return;

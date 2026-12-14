@@ -1324,7 +1324,7 @@ async function handleGoogleLogin(): Promise<void> {
     } else if (code === 'auth/unauthorized-domain') {
       toast('This domain is not authorized for Google Sign-In');
     } else {
-      toast('Google sign-in failed');
+      toast(code ? `Google sign-in failed (${code})` : 'Google sign-in failed');
     }
   }
 }
@@ -6133,7 +6133,15 @@ window.addEventListener('gmp-quota-exceeded', () => {
 });
 initWorkspaceAuth();
 
-void completePendingGoogleRedirect().catch(() => undefined);
+void completePendingGoogleRedirect().catch((err: unknown) => {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  if (code) {
+    toast(`Google sign-in redirect failed (${code})`);
+  }
+});
 
 onAuthStateChanged(auth, async (user) => {
   authReady = true;

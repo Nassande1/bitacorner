@@ -269,6 +269,11 @@ function getGDriveCookieOptions(req: Request, maxAgeMs?: number) {
   };
 }
 
+app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, service: 'bitacorner-backend' });
+});
+
 // 1. Deprecated / Disabled old OneDrive auth routes (returning 410 Gone / disabled setup)
 app.get('/api/auth/url', requireFirebaseUser, (_req, res) => {
   res.status(410).json({ error: 'OneDrive backup integration has been replaced with Google Drive.' });
