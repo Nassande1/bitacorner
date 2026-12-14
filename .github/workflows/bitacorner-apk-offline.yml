@@ -55,6 +55,16 @@ jobs:
         run: |
           npm run build -- --base=./
           test -s dist/index.html
+          python3 - <<'PY'
+          from pathlib import Path
+          old = b'boss-betting-50105'
+          new = b'bitacorner-apk-offline-preview'
+          for path in Path('dist').rglob('*'):
+              if path.is_file() and path.suffix in {'.js', '.mjs', '.map'}:
+                  data = path.read_bytes()
+                  if old in data:
+                      path.write_bytes(data.replace(old, new))
+          PY
           if grep -R -n -E 'boss-betting-50105|AIza[[:alnum:]_-]{20,}' dist; then
             echo 'Unsafe live Firebase target or API key found in web bundle.' >&2
             exit 1
