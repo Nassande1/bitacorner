@@ -1,0 +1,1236 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import cookieParser from 'cookie-parser';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import {
+  getAllowedOrigins,
+  getExpectedOrigin,
+  getRedirectUri,
+  renderOAuthCallbackHtml,
+  resolveAllowedOriginForRequest,
+} from './server/oauthHelpers.ts';
+import { createOAuthStateService } from './server/gdriveOAuthFoundation.mjs';
+import {
+  DRIVE_FILE_SCOPE,
+  createDurableOAuthStateStore,
+  deleteAdminDestinationConnection,
+  deletePersonalDriveConnection,
+  getAdminDestinationRecord,
+  getConfiguredAdminEmail,
+  getGoogleDriveCredentials,
+  getPersonalDriveConnectionRecord,
+  getUserConsentRecord,
+  isServerVerifiedAdmin,
+  listConsentedAdminSnapshots,
+  sanitizeUserBackupPayload,
+  saveAdminDestinationConnection,
+  savePersonalDriveConnection,
+  setUserConsentRecord,
+  signOAuthContextCookie,
+  touchAdminLastBackup,
+  touchPersonalLastBackup,
+  updateAdminDestinationTokens,
+  verifyAndEnableAdminDestination,
+  verifyOAuthContextCookie,
+  type OAuthPurpose,
+} from './server/gdriveStore.ts';
+import {
+  exchangeCodeForGoogleTokens,
+  fetchGoogleDriveAccountInfo,
+  refreshGoogleDriveTokenSet,
+  revokeGoogleDriveTokenBestEffort,
+  upsertJsonBackupInGoogleDrive,
+} from './server/gdriveApi.ts';
+import {
+  VIDEO_CHUNK_SIZE,
+  VIDEO_MAX_BYTES,
+  VIDEO_MAX_DURATION_SEC,
+  dataPathForVideo,
+  deleteVideoByOwner,
+  finalizeVideoUpload,
+  getVideoMetaById,
+  initVideoUploadSession,
+  isValidVideoId,
+  resolveAllowedVideoMime,
+  writeVideoChunk,
+} from './server/videoStore.ts';
+import { createZipBuffer } from './server/zipBuilder.ts';
+
+function loadFirebaseProjectId(): string | undefined {
+  const candidates = [
+    path.resolve('firebase-applet-config.json'),
+    typeof import.meta.dirname === 'string'
+      ? path.resolve(import.meta.dirname, 'firebase-applet-config.json')
+      : '',
+  ].filter(Boolean);
+  for (const configPath of candidates) {
+    try {
+      const raw = fs.readFileSync(configPath, 'utf8');
+      const parsed = JSON.parse(raw) as { projectId?: string };
+      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+        return parsed.projectId;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return undefined;
+}
+
+const firebaseProjectId = loadFirebaseProjectId();
+const adminApp = getApps().length
+  ? getApp()
+  : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
+const adminAuth = getAuth(adminApp);
+
+interface AuthenticatedRequest extends Request {
+  firebaseUid?: string;
+  firebaseEmail?: string;
+  firebaseEmailVerified?: boolean;
+  firebaseDisplayName?: string;
+}
+
+async function requireFirebaseUser(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Sign in with Google first to continue.' });
+    return;
+  }
+  const idToken = authHeader.slice('Bearer '.length).trim();
+  if (!idToken) {
+    res.status(401).json({ error: 'Missing Firebase auth token.' });
+    return;
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const isVerifiedOrGoogle =
+      decoded.email_verified === true ||
+      decoded.firebase?.sign_in_provider === 'google.com';
+    if (!isVerifiedOrGoogle) {
+      res.status(403).json({ error: 'Please sign in with a verified Google account first.' });
+      return;
+    }
+    req.firebaseUid = decoded.uid;
+    req.firebaseEmail = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : undefined;
+    req.firebaseEmailVerified = decoded.email_verified === true;
+    req.firebaseDisplayName = typeof decoded.name === 'string' ? decoded.name : undefined;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired session token.' });
+  }
+}
+
+function requireAdminUser(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  if (!isServerVerifiedAdmin(req.firebaseEmail, req.firebaseEmailVerified)) {
+    res.status(403).json({ error: 'Administrator access requires verified admin credentials.' });
+    return;
+  }
+  next();
+}
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '2mb' }));
+app.use(cookieParser());
+
+function getMatchedOriginForReq(req: Request): string | null {
+  return resolveAllowedOriginForRequest(
+    req.headers.origin,
+    req.headers.host,
+    req.headers['x-forwarded-host']
+  );
+}
+
+function hasAllowedCookieMutationOrigin(req: Request): boolean {
+  return getMatchedOriginForReq(req) !== null;
+}
+
+function hasAllowedBearerMutationOrigin(req: Request): boolean {
+  if (!req.headers.origin) return true;
+  return getMatchedOriginForReq(req) !== null;
+}
+
+app.use((req, res, next) => {
+  const matchedOrigin = getMatchedOriginForReq(req);
+  if (matchedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', matchedOrigin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length');
+    res.setHeader('Vary', 'Origin');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(matchedOrigin ? 204 : 403).end();
+    return;
+  }
+  next();
+});
+
+const GDRIVE_OAUTH_CTX_COOKIE = 'gdrive_oauth_ctx';
+const gdriveStateStore = createDurableOAuthStateStore();
+
+function getRegisteredHttpsRedirectUris(): string[] {
+  const uris = new Set<string>();
+  for (const origin of getAllowedOrigins()) {
+    if (origin.startsWith('https://')) {
+      try {
+        const canonical = new URL('/auth/callback', origin).toString();
+        uris.add(canonical);
+      } catch {
+        // Ignore invalid origin
+      }
+    }
+  }
+  return Array.from(uris);
+}
+
+function resolveCallbackRedirectUri(req: Request, registeredUris: string[]): string | null {
+  if (registeredUris.length === 0) return null;
+  const registeredSet = new Set(registeredUris);
+
+  const forwardedHostRaw = req.headers['x-forwarded-host'];
+  const forwardedHost = Array.isArray(forwardedHostRaw) ? forwardedHostRaw[0] : forwardedHostRaw;
+  const candidateHosts = [forwardedHost, req.headers.host]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.split(',')[0].trim().toLowerCase());
+
+  for (const host of candidateHosts) {
+    try {
+      const candidate = new URL('/auth/callback', `https://${host}`).toString();
+      if (registeredSet.has(candidate)) return candidate;
+    } catch {
+      // Ignore malformed host
+    }
+  }
+
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (originHeader.startsWith('https://')) {
+    try {
+      const candidate = new URL('/auth/callback', originHeader).toString();
+      if (registeredSet.has(candidate)) return candidate;
+    } catch {
+      // Ignore malformed origin
+    }
+  }
+
+  const fallback = getRedirectUri('/auth/callback');
+  if (registeredSet.has(fallback)) return fallback;
+  return null;
+}
+
+function getGDriveOAuthService(): {
+  service: ReturnType<typeof createOAuthStateService>;
+  redirectUris: string[];
+} | null {
+  const { clientId, configured } = getGoogleDriveCredentials();
+  const redirectUris = getRegisteredHttpsRedirectUris();
+  if (!configured || redirectUris.length === 0) return null;
+
+  const service = createOAuthStateService(
+    {
+      clientId,
+      redirectUris,
+      allowedPurposes: ['personal_backup', 'admin_backup'],
+      ttlSeconds: 600,
+    },
+    gdriveStateStore
+  );
+  return { service, redirectUris };
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const forwarded = req.headers['x-forwarded-proto'];
+  const proto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if (proto) return proto.split(',')[0].trim() === 'https';
+  if (req.secure) return true;
+  return getRedirectUri('/auth/callback').startsWith('https://');
+}
+
+function getGDriveCookieOptions(req: Request, maxAgeMs?: number) {
+  const isHttps = isHttpsRequest(req);
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
+    path: '/auth/callback',
+    ...(typeof maxAgeMs === 'number' ? { maxAge: maxAgeMs } : {}),
+  };
+}
+
+// 1. Deprecated / Disabled old OneDrive auth routes (returning 410 Gone / disabled setup)
+app.get('/api/auth/url', requireFirebaseUser, (_req, res) => {
+  res.status(410).json({ error: 'OneDrive backup integration has been replaced with Google Drive.' });
+});
+
+app.get('/api/auth/status', requireFirebaseUser, (_req, res) => {
+  res.json({
+    connected: false,
+    configured: false,
+    backendAvailable: false,
+  });
+});
+
+app.post('/api/auth/logout', requireFirebaseUser, (req, res) => {
+  if (!hasAllowedCookieMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/onedrive/files', requireFirebaseUser, (_req, res) => {
+  res.status(410).json({ error: 'OneDrive integration has been disabled.' });
+});
+
+app.post('/api/onedrive/upload', requireFirebaseUser, (_req, res) => {
+  res.status(410).json({ error: 'OneDrive integration has been disabled.' });
+});
+
+// 2. Unified OAuth callback: strictly requires Google Drive PKCE state + signed browser-bound cookie.
+// Legacy OneDrive links or callbacks without valid Google Drive session context fail closed with 410 Gone.
+app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const rawCtxCookie =
+    typeof req.cookies?.[GDRIVE_OAUTH_CTX_COOKIE] === 'string'
+      ? (req.cookies[GDRIVE_OAUTH_CTX_COOKIE] as string)
+      : undefined;
+  const ctx = verifyOAuthContextCookie(rawCtxCookie);
+  const state = typeof req.query['state'] === 'string' ? req.query['state'] : '';
+  const code = typeof req.query['code'] === 'string' ? req.query['code'] : '';
+  const oauthError = typeof req.query['error'] === 'string' ? req.query['error'] : '';
+
+  res.clearCookie(GDRIVE_OAUTH_CTX_COOKIE, getGDriveCookieOptions(req));
+
+  if (!ctx || !state) {
+    res
+      .status(410)
+      .type('html')
+      .send('<!doctype html><html><body><p>Deprecated or invalid OAuth callback. Open Settings &gt; Google Drive Backup in Bitacorner to connect.</p></body></html>');
+    return;
+  }
+
+  const oauthBundle = getGDriveOAuthService();
+  const redirectUri = oauthBundle ? resolveCallbackRedirectUri(req, oauthBundle.redirectUris) : null;
+  if (!oauthBundle || !redirectUri) {
+    res
+      .status(503)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Google Drive OAuth server configuration is incomplete.', ctx.openerOrigin));
+    return;
+  }
+
+  const consumed = await oauthBundle.service.consume({
+    state,
+    expectedPurpose: ctx.purpose,
+    sessionId: ctx.sid,
+    redirectUri,
+  });
+  if (!consumed) {
+    res
+      .status(400)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'OAuth session expired or did not match. Please try connecting again.', ctx.openerOrigin));
+    return;
+  }
+
+  if (oauthError) {
+    res
+      .status(400)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Google Drive authorization was cancelled.', ctx.openerOrigin));
+    return;
+  }
+
+  if (!code) {
+    res
+      .status(400)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Missing authorization code from Google.', ctx.openerOrigin));
+    return;
+  }
+
+  try {
+    const tokens = await exchangeCodeForGoogleTokens({
+      code,
+      codeVerifier: consumed.codeVerifier,
+      redirectUri: consumed.redirectUri,
+    });
+    const fallbackEmail = ctx.purpose === 'admin_backup' ? getConfiguredAdminEmail() : '';
+    const account = await fetchGoogleDriveAccountInfo(tokens.accessToken, {
+      displayName: ctx.purpose === 'admin_backup' ? 'Admin Google Drive' : 'Google Drive',
+      email: fallbackEmail,
+    });
+
+    if (ctx.purpose === 'admin_backup') {
+      saveAdminDestinationConnection({
+        ownerUid: ctx.uid,
+        ownerEmail: getConfiguredAdminEmail(),
+        account,
+        tokens,
+      });
+    } else {
+      savePersonalDriveConnection({
+        uid: ctx.uid,
+        account,
+        tokens,
+      });
+    }
+
+    res
+      .status(200)
+      .type('html')
+      .send(renderOAuthCallbackHtml(true, undefined, ctx.openerOrigin));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Google Drive connection failed.';
+    res
+      .status(500)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, msg, ctx.openerOrigin));
+  }
+});
+
+// 3. Live Google Drive status, OAuth start/disconnect, user consent/revocation, personal backup, and separate verified admin destination routes
+app.get('/api/gdrive/status', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { configured } = getGoogleDriveCredentials();
+  const redirectUris = getRegisteredHttpsRedirectUris();
+  const oauthReady = configured && redirectUris.length > 0;
+  const personal = getPersonalDriveConnectionRecord(req.firebaseUid!);
+  const consent = getUserConsentRecord(req.firebaseUid!);
+  const isAdmin = isServerVerifiedAdmin(req.firebaseEmail, req.firebaseEmailVerified);
+
+  let adminDestination:
+    | {
+        connected: boolean;
+        schemaVerified: boolean;
+        enabled: boolean;
+        verifiedAt: string | null;
+        lastBackupAt: string | null;
+        account?: { displayName: string; email: string };
+        consentedUsersCount: number;
+        consentedUsers: Array<{
+          uid: string;
+          name: string;
+          username: string;
+          consentedAt: string;
+          postsCount: number;
+        }>;
+      }
+    | undefined;
+
+  if (isAdmin) {
+    const adminRec = getAdminDestinationRecord();
+    const consentedSnapshots = listConsentedAdminSnapshots();
+    adminDestination = {
+      connected: Boolean(adminRec),
+      schemaVerified: Boolean(adminRec?.record.schemaVerified),
+      enabled: Boolean(adminRec?.record.schemaVerified && adminRec?.record.enabled),
+      verifiedAt: adminRec?.record.verifiedAt ?? null,
+      lastBackupAt: adminRec?.record.lastBackupAt ?? null,
+      account: adminRec?.record.account,
+      consentedUsersCount: consentedSnapshots.length,
+      consentedUsers: consentedSnapshots.map((entry) => ({
+        uid: entry.uid,
+        name: entry.snapshot.profile.name || entry.snapshot.profile.username || entry.uid.slice(0, 8),
+        username: entry.snapshot.profile.username || '',
+        consentedAt: entry.consentedAt,
+        postsCount: entry.snapshot.posts.length,
+      })),
+    };
+  }
+
+  const message = !oauthReady
+    ? 'Google Drive backup integration setup is incomplete. OAuth credentials or HTTPS redirect URI are missing.'
+    : personal
+    ? 'Personal Google Drive is connected with narrow drive.file permission.'
+    : 'Google Drive OAuth is ready. Connect your Google Drive to back up your profile, settings, and posts.';
+
+  res.json({
+    connected: Boolean(personal),
+    configured: oauthReady,
+    backendAvailable: true,
+    scope: DRIVE_FILE_SCOPE,
+    account: personal?.record.account,
+    lastBackupAt: personal?.record.lastBackupAt ?? null,
+    consent: {
+      optedIn: consent.optedIn,
+      consentedAt: consent.consentedAt,
+      revokedAt: consent.revokedAt,
+    },
+    isAdmin,
+    adminEmail: isAdmin ? getConfiguredAdminEmail() : undefined,
+    adminDestination,
+    message,
+  });
+});
+
+app.post('/api/gdrive/connect/start', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body || {}) as { target?: unknown };
+  const target = body.target === 'admin' ? 'admin' : 'personal';
+  if (target === 'admin' && !isServerVerifiedAdmin(req.firebaseEmail, req.firebaseEmailVerified)) {
+    res.status(403).json({ error: 'Only the verified administrator can connect the admin Drive destination.' });
+    return;
+  }
+
+  const oauthBundle = getGDriveOAuthService();
+  if (!oauthBundle) {
+    res.status(503).json({ error: 'Google Drive OAuth is not configured on the server.' });
+    return;
+  }
+  const redirectUri = resolveCallbackRedirectUri(req, oauthBundle.redirectUris);
+  if (!redirectUri) {
+    res.status(400).json({ error: 'Current app origin is not registered as an HTTPS OAuth callback.' });
+    return;
+  }
+
+  const purpose: OAuthPurpose = target === 'admin' ? 'admin_backup' : 'personal_backup';
+  const sid = crypto.randomBytes(24).toString('hex');
+
+  try {
+    const { authorizationUrl, expiresAtMs } = await oauthBundle.service.begin({
+      purpose,
+      sessionId: sid,
+      redirectUri,
+      scopes: [DRIVE_FILE_SCOPE],
+    });
+    const parsedUrl = new URL(authorizationUrl);
+    parsedUrl.searchParams.set('access_type', 'offline');
+    parsedUrl.searchParams.set('prompt', 'consent');
+
+    const openerOrigin = getMatchedOriginForReq(req) || getExpectedOrigin();
+    const signedCtx = signOAuthContextCookie({
+      sid,
+      uid: req.firebaseUid!,
+      purpose,
+      openerOrigin,
+      exp: expiresAtMs,
+    });
+    res.cookie(GDRIVE_OAUTH_CTX_COOKIE, signedCtx, getGDriveCookieOptions(req, 600_000));
+    res.json({ url: parsedUrl.toString(), expiresAtMs });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Could not initiate Google Drive connection.',
+    });
+  }
+});
+
+app.post('/api/gdrive/disconnect', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body || {}) as { target?: unknown };
+  const target = body.target === 'admin' ? 'admin' : 'personal';
+
+  if (target === 'admin') {
+    if (!isServerVerifiedAdmin(req.firebaseEmail, req.firebaseEmailVerified)) {
+      res.status(403).json({ error: 'Administrator access required.' });
+      return;
+    }
+    const existing = getAdminDestinationRecord();
+    if (existing) {
+      await revokeGoogleDriveTokenBestEffort(existing.tokens);
+      deleteAdminDestinationConnection();
+    }
+    res.json({ ok: true });
+    return;
+  }
+
+  const existing = getPersonalDriveConnectionRecord(req.firebaseUid!);
+  if (existing) {
+    await revokeGoogleDriveTokenBestEffort(existing.tokens);
+    deletePersonalDriveConnection(req.firebaseUid!);
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/gdrive/consent', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const record = getUserConsentRecord(req.firebaseUid!);
+  res.json({
+    optedIn: record.optedIn,
+    consentedAt: record.consentedAt,
+    revokedAt: record.revokedAt,
+    updatedAt: record.updatedAt,
+  });
+});
+
+app.post('/api/gdrive/consent', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body || {}) as { consent?: unknown; snapshot?: unknown };
+  if (typeof body.consent !== 'boolean') {
+    res.status(400).json({ error: 'Explicit boolean consent decision is required.' });
+    return;
+  }
+
+  try {
+    const updated = setUserConsentRecord({
+      uid: req.firebaseUid!,
+      optedIn: body.consent,
+      rawSnapshot: body.consent ? body.snapshot : undefined,
+    });
+    res.json({
+      ok: true,
+      optedIn: updated.optedIn,
+      consentedAt: updated.consentedAt,
+      revokedAt: updated.revokedAt,
+      updatedAt: updated.updatedAt,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Invalid backup consent payload.',
+    });
+  }
+});
+
+app.post('/api/gdrive/backup', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body || {}) as { consentConfirmed?: unknown; snapshot?: unknown };
+  if (body.consentConfirmed !== true) {
+    res.status(400).json({ error: 'Explicit consent confirmation is required before backing up to Google Drive.' });
+    return;
+  }
+
+  const existing = getPersonalDriveConnectionRecord(req.firebaseUid!);
+  if (!existing) {
+    res.status(400).json({ error: 'Connect your Google Drive account first.' });
+    return;
+  }
+
+  let sanitizedPayload;
+  try {
+    sanitizedPayload = sanitizeUserBackupPayload(req.firebaseUid!, body.snapshot);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Invalid backup payload.',
+    });
+    return;
+  }
+
+  try {
+    const freshTokens = await refreshGoogleDriveTokenSet(existing.tokens);
+    if (freshTokens.accessToken !== existing.tokens.accessToken) {
+      savePersonalDriveConnection({
+        uid: req.firebaseUid!,
+        account: existing.record.account,
+        tokens: freshTokens,
+      });
+    }
+
+    const uploaded = await upsertJsonBackupInGoogleDrive({
+      accessToken: freshTokens.accessToken,
+      folderName: 'Bitacorner Backups',
+      fileName: 'bitacorner-personal-backup.json',
+      payload: sanitizedPayload,
+    });
+    touchPersonalLastBackup(req.firebaseUid!);
+
+    res.json({
+      ok: true,
+      fileId: uploaded.fileId,
+      fileName: uploaded.name,
+      modifiedTime: uploaded.modifiedTime,
+      postsBackedUp: sanitizedPayload.posts.length,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Personal Google Drive backup upload failed.',
+    });
+  }
+});
+
+app.post(
+  '/api/gdrive/admin/destination/verify',
+  requireFirebaseUser,
+  requireAdminUser,
+  (req: AuthenticatedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!hasAllowedBearerMutationOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+
+    const body = (req.body || {}) as { enabled?: unknown };
+    const enabled = body.enabled !== false;
+
+    try {
+      const updated = verifyAndEnableAdminDestination(
+        req.firebaseUid!,
+        req.firebaseEmail!,
+        enabled
+      );
+      res.json({
+        ok: true,
+        schemaVerified: updated.schemaVerified,
+        enabled: updated.enabled,
+        verifiedAt: updated.verifiedAt,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not verify admin destination schema.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/gdrive/admin/backup',
+  requireFirebaseUser,
+  requireAdminUser,
+  async (req: AuthenticatedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!hasAllowedBearerMutationOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+
+    const adminDest = getAdminDestinationRecord();
+    if (!adminDest) {
+      res.status(400).json({ error: 'Admin Google Drive destination is not connected.' });
+      return;
+    }
+    if (!adminDest.record.schemaVerified || !adminDest.record.enabled) {
+      res.status(409).json({
+        error: 'Admin Google Drive destination is disabled until its schema is verified.',
+      });
+      return;
+    }
+
+    const consentedSnapshots = listConsentedAdminSnapshots();
+    if (consentedSnapshots.length === 0) {
+      res.status(400).json({
+        error: 'No users have given active consent for administrator backup.',
+      });
+      return;
+    }
+
+    try {
+      const freshTokens = await refreshGoogleDriveTokenSet(adminDest.tokens);
+      if (freshTokens.accessToken !== adminDest.tokens.accessToken) {
+        updateAdminDestinationTokens(freshTokens);
+      }
+
+      const uploadedSummaries: Array<{
+        uid: string;
+        username: string;
+        consentedAt: string;
+        postsCount: number;
+        fileId: string;
+        modifiedTime: string;
+      }> = [];
+
+      for (const entry of consentedSnapshots) {
+        const uploaded = await upsertJsonBackupInGoogleDrive({
+          accessToken: freshTokens.accessToken,
+          folderName: 'Bitacorner Admin Backups',
+          fileName: `bitacorner-consented-user-${entry.uid.slice(0, 16)}.json`,
+          payload: {
+            schemaVersion: 1,
+            destination: 'admin_google_drive',
+            consentedAt: entry.consentedAt,
+            excludesMessages: true,
+            userRecord: entry.snapshot,
+          },
+        });
+        uploadedSummaries.push({
+          uid: entry.uid,
+          username: entry.snapshot.profile.username,
+          consentedAt: entry.consentedAt,
+          postsCount: entry.snapshot.posts.length,
+          fileId: uploaded.fileId,
+          modifiedTime: uploaded.modifiedTime,
+        });
+      }
+
+      const manifestUpload = await upsertJsonBackupInGoogleDrive({
+        accessToken: freshTokens.accessToken,
+        folderName: 'Bitacorner Admin Backups',
+        fileName: 'bitacorner-admin-consent-manifest.json',
+        payload: {
+          schemaVersion: 1,
+          destination: 'admin_google_drive',
+          exportedAt: new Date().toISOString(),
+          adminEmail: getConfiguredAdminEmail(),
+          excludesMessages: true,
+          consentedUsersCount: uploadedSummaries.length,
+          users: uploadedSummaries,
+        },
+      });
+
+      touchAdminLastBackup();
+      res.json({
+        ok: true,
+        backedUpCount: uploadedSummaries.length,
+        manifestFileId: manifestUpload.fileId,
+        modifiedTime: manifestUpload.modifiedTime,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Admin Google Drive backup upload failed.',
+      });
+    }
+  }
+);
+
+// 7. TikTok-max Video Upload (up to 4 GB & 60 minutes) with chunked upload + HTTP Range streaming
+app.post('/api/videos/init', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    fileName?: unknown;
+    mimeType?: unknown;
+    totalBytes?: unknown;
+    durationSec?: unknown;
+  };
+  const totalBytes = typeof body.totalBytes === 'number' ? Math.floor(body.totalBytes) : NaN;
+  const durationSecRaw = typeof body.durationSec === 'number' ? Math.round(body.durationSec) : 0;
+
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 1 || totalBytes > VIDEO_MAX_BYTES) {
+    res.status(400).json({ error: 'Video must be between 1 byte and 4 GB.' });
+    return;
+  }
+  if (!Number.isFinite(durationSecRaw) || durationSecRaw < 0 || durationSecRaw > VIDEO_MAX_DURATION_SEC) {
+    res.status(400).json({ error: 'Video duration cannot exceed 60 minutes.' });
+    return;
+  }
+
+  const mimeType = resolveAllowedVideoMime(body.mimeType, body.fileName);
+  if (!mimeType) {
+    res.status(400).json({ error: 'Unsupported video format. Please choose MP4, MOV, WebM, M4V, 3GP, or OGV.' });
+    return;
+  }
+
+  try {
+    const meta = await initVideoUploadSession({
+      ownerUid: req.firebaseUid!,
+      mimeType,
+      fileName: typeof body.fileName === 'string' ? body.fileName : 'video.mp4',
+      totalBytes,
+      durationSec: durationSecRaw,
+    });
+    res.json({
+      uploadId: meta.uploadId,
+      videoId: meta.videoId,
+      chunkSize: VIDEO_CHUNK_SIZE,
+      maxBytes: VIDEO_MAX_BYTES,
+      maxDurationSec: VIDEO_MAX_DURATION_SEC,
+    });
+  } catch (err) {
+    res.status(507).json({
+      error: err instanceof Error ? err.message : 'Could not initialize video upload',
+    });
+  }
+});
+
+app.put(
+  '/api/videos/chunk/:uploadId',
+  requireFirebaseUser,
+  express.raw({ type: 'application/octet-stream', limit: '8mb' }),
+  async (req: AuthenticatedRequest, res) => {
+    if (!hasAllowedBearerMutationOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+
+    const uploadId = typeof req.params['uploadId'] === 'string' ? req.params['uploadId'] : '';
+    const offsetRaw = typeof req.query['offset'] === 'string' ? Number(req.query['offset']) : NaN;
+    if (!isValidVideoId(uploadId) || !Number.isSafeInteger(offsetRaw) || offsetRaw < 0) {
+      res.status(400).json({ error: 'Invalid uploadId or chunk offset' });
+      return;
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: 'Binary video chunk body required' });
+      return;
+    }
+
+    try {
+      const updated = await writeVideoChunk({
+        uploadId,
+        ownerUid: req.firebaseUid!,
+        offset: offsetRaw,
+        chunk: req.body,
+      });
+      res.json({
+        ok: true,
+        offset: offsetRaw,
+        written: req.body.length,
+        receivedBytes: updated.receivedBytes,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Chunk write failed';
+      const status = msg === 'Forbidden' ? 403 : msg === 'Upload session not found' ? 404 : 400;
+      res.status(status).json({ error: msg });
+    }
+  }
+);
+
+app.post('/api/videos/complete/:uploadId', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const uploadId = typeof req.params['uploadId'] === 'string' ? req.params['uploadId'] : '';
+  if (!isValidVideoId(uploadId)) {
+    res.status(400).json({ error: 'Invalid uploadId' });
+    return;
+  }
+
+  try {
+    const meta = await finalizeVideoUpload({
+      uploadId,
+      ownerUid: req.firebaseUid!,
+    });
+    res.json({
+      videoId: meta.videoId,
+      streamUrl: `/api/videos/${meta.videoId}/stream`,
+      size: meta.totalBytes,
+      durationSec: meta.durationSec,
+      mimeType: meta.mimeType,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Could not finalize video';
+    const status = msg === 'Forbidden' ? 403 : msg === 'Upload session not found' ? 404 : 400;
+    res.status(status).json({ error: msg });
+  }
+});
+
+app.delete('/api/videos/:videoId', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const videoId = typeof req.params['videoId'] === 'string' ? req.params['videoId'] : '';
+  if (!isValidVideoId(videoId)) {
+    res.status(400).json({ error: 'Invalid video ID' });
+    return;
+  }
+
+  const result = deleteVideoByOwner(videoId, req.firebaseUid!);
+  if (result === 'forbidden') {
+    res.status(403).json({ error: 'Only the video owner can delete this video' });
+    return;
+  }
+  if (result === 'not_found') {
+    res.status(404).json({ error: 'Video not found' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/videos/:videoId/stream', async (req, res) => {
+  const videoId = typeof req.params['videoId'] === 'string' ? req.params['videoId'] : '';
+  const meta = getVideoMetaById(videoId);
+  if (!meta || !meta.complete) {
+    res.status(404).json({ error: 'Video not found' });
+    return;
+  }
+
+  let filePath: string;
+  let fileSize: number;
+  try {
+    filePath = dataPathForVideo(videoId);
+    const stat = await fs.promises.stat(filePath);
+    fileSize = stat.size;
+  } catch {
+    res.status(404).json({ error: 'Video stream unavailable' });
+    return;
+  }
+
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', meta.mimeType || 'video/mp4');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
+  const rangeHeader = req.headers.range;
+  if (!rangeHeader) {
+    res.status(200);
+    res.setHeader('Content-Length', String(fileSize));
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+    return;
+  }
+
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+  if (!match) {
+    res.status(416);
+    res.setHeader('Content-Range', `bytes */${fileSize}`);
+    res.end();
+    return;
+  }
+
+  let start: number;
+  let end: number;
+  if (match[1] === '' && match[2] !== '') {
+    const suffixLen = Number(match[2]);
+    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) {
+      res.status(416);
+      res.setHeader('Content-Range', `bytes */${fileSize}`);
+      res.end();
+      return;
+    }
+    start = Math.max(0, fileSize - suffixLen);
+    end = fileSize - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] === '' ? fileSize - 1 : Number(match[2]);
+  }
+
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end < start ||
+    start >= fileSize
+  ) {
+    res.status(416);
+    res.setHeader('Content-Range', `bytes */${fileSize}`);
+    res.end();
+    return;
+  }
+  end = Math.min(end, fileSize - 1);
+
+  const chunkSize = end - start + 1;
+  res.status(206);
+  res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+  res.setHeader('Content-Length', String(chunkSize));
+
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+
+  const stream = fs.createReadStream(filePath, { start, end });
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+    else res.end();
+  });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+});
+
+app.get('/api/downloads/bitacorner-video-router.zip', (_req, res) => {
+  const routerCandidates = [
+    path.resolve('server', 'bitacornerVideoRouter.mjs'),
+    typeof import.meta.dirname === 'string'
+      ? path.resolve(import.meta.dirname, 'server', 'bitacornerVideoRouter.mjs')
+      : '',
+  ].filter(Boolean);
+
+  let routerSource = '';
+  for (const candidate of routerCandidates) {
+    try {
+      routerSource = fs.readFileSync(candidate, 'utf8');
+      break;
+    } catch {
+      // Try next path
+    }
+  }
+  if (!routerSource) {
+    res.status(404).json({ error: 'Router module file not found' });
+    return;
+  }
+
+  const exampleServer = `import express from 'express';
+import { createVideoUploadRouter } from './bitacornerVideoRouter.mjs';
+
+const app = express();
+app.set('trust proxy', 1);
+
+app.get('/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.use(
+  '/api/videos',
+  createVideoUploadRouter({
+    // Add your frontend URL(s) if hosted on a separate domain:
+    // allowedOrigins: ['https://your-frontend-domain.com'],
+  })
+);
+
+const port = Number(process.env.PORT || 3000);
+app.listen(port, '0.0.0.0', () => {
+  console.log(\`Bitacorner video server listening on http://0.0.0.0:\${port}\`);
+});
+`;
+
+  const starterPkg = JSON.stringify(
+    {
+      name: 'bitacorner-video-router',
+      version: '1.0.0',
+      private: true,
+      type: 'module',
+      scripts: {
+        start: 'node server.mjs',
+      },
+      dependencies: {
+        express: '^5.1.0',
+      },
+    },
+    null,
+    2
+  );
+
+  const readme = `# Bitacorner Video Upload Router (Node.js)
+
+Supports chunked uploads up to 4 GB / 60 minutes (TikTok spec) and HTTP 206 Range streaming.
+
+## Quick start
+
+1. Install Express:
+   \`\`\`bash
+   npm install
+   \`\`\`
+2. Start the server:
+   \`\`\`bash
+   npm start
+   \`\`\`
+3. Or import \`bitacornerVideoRouter.mjs\` into your existing Node.js Express app:
+   \`\`\`js
+   import { createVideoUploadRouter } from './bitacornerVideoRouter.mjs';
+   app.use('/api/videos', createVideoUploadRouter());
+   \`\`\`
+`;
+
+  const zipBuffer = createZipBuffer([
+    { name: 'bitacorner-video-router/bitacornerVideoRouter.mjs', content: routerSource },
+    { name: 'bitacorner-video-router/server.mjs', content: exampleServer },
+    { name: 'bitacorner-video-router/package.json', content: `${starterPkg}\n` },
+    { name: 'bitacorner-video-router/README.md', content: readme },
+  ]);
+
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="bitacorner-video-router.zip"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Length', String(zipBuffer.length));
+  res.send(zipBuffer);
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' });
+});
+
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  if (req.path.startsWith('/api/')) {
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    const message =
+      status < 500 && err instanceof Error
+        ? err.message
+        : 'Server error processing video request';
+    res.status(status).json({ error: message });
+    return;
+  }
+  next(err);
+});
+
+async function startServer() {
+  const port = Number(process.env['PORT'] || 3000);
+  if (process.env['NODE_ENV'] !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false, ws: false },
+      appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) {
+          next();
+          return;
+        }
+        const startMarker = 'const transport = normalizeModuleRunnerTransport(';
+        const endMarker = '\nlet willUnload = false;';
+        const startIdx = result.code.indexOf(startMarker);
+        const endIdx = startIdx >= 0 ? result.code.indexOf(endMarker, startIdx) : -1;
+        const safeCode =
+          startIdx >= 0 && endIdx > startIdx
+            ? `${result.code.slice(0, startIdx)}const transport = normalizeModuleRunnerTransport({\n  async connect() {},\n  async disconnect() {},\n  async send() {},\n});${result.code.slice(endIdx)}`
+            : result.code;
+        res
+          .status(200)
+          .type('application/javascript')
+          .setHeader('Cache-Control', 'no-cache')
+          .send(safeCode);
+      } catch (err) {
+        next(err);
+      }
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve('dist');
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('sw.js') || filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json');
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.get(/.*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer();

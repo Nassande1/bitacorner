@@ -1,0 +1,391 @@
+{
+  "entities": {
+    "PrivateUserProfile": {
+      "title": "PrivateUserProfile",
+      "description": "Owner-only private user profile storing PII (email) and personal settings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "bio": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "availableToTalk": { "type": "boolean" },
+        "tier": { "type": "string", "enum": ["Basic", "Premium"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "username", "email", "bio", "availableToTalk", "tier", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public discoverable Bitacorner profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "bio": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "category": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "priceLabel": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "availableToTalk": { "type": "boolean" },
+        "isPublic": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "tier": { "type": "string", "enum": ["Basic", "Premium"] },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "username", "bio", "category", "priceLabel", "availableToTalk", "isPublic", "verified", "tier", "createdAt", "updatedAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Follow relationship from followerUid to targetUid.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerUid", "targetUid", "targetUsername", "createdAt"]
+    },
+    "Block": {
+      "title": "Block",
+      "description": "Owner-only blocked user record.",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "blockedUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockedUid", "blockedName", "blockedUsername", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Timeline post with optional video attachment (up to 4 GB / 60 min) and public or followers-only visibility.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "authorUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "text": { "type": "string", "minLength": 0, "maxLength": 280 },
+        "visibility": { "type": "string", "enum": ["public", "followers"] },
+        "videoUrl": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(/api/videos/[a-zA-Z0-9_\\-]+/stream|https://.+)$" },
+        "videoMime": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^video/[a-zA-Z0-9.+_-]+$" },
+        "videoSize": { "type": "integer", "minimum": 1, "maximum": 4294967296 },
+        "videoDurationSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+        "imageDataUrl": { "type": "string", "minLength": 20, "maxLength": 260000, "pattern": "^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "authorUsername", "text", "visibility", "createdAt", "updatedAt"]
+    },
+    "ChatRequest": {
+      "title": "ChatRequest",
+      "description": "1-on-1 chat request between two users.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "senderUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "recipientUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderUsername", "recipientUid", "recipientName", "recipientUsername", "message", "status", "createdAt", "updatedAt"]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "Private 1-on-1 or group conversation metadata.",
+      "type": "object",
+      "properties": {
+        "participantIds": { "type": "array" },
+        "isGroup": { "type": "boolean" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "participantSummary": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastMessage": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantIds", "isGroup", "title", "participantSummary", "createdByUid", "lastMessage", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a private or group chat.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "text": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "imageDataUrl": { "type": "string", "minLength": 20, "maxLength": 260000, "pattern": "^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "senderUid", "senderUsername", "text", "createdAt"]
+    },
+    "ChatReceipt": {
+      "title": "ChatReceipt",
+      "description": "Per-participant delivery and read timestamp watermark inside a chat.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "readAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "deliveredAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User-scoped notification item.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "type": { "type": "string", "enum": ["follow", "request", "message", "group_message", "invite", "like", "comment"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "actorUid", "actorUsername", "type", "text", "read", "createdAt"]
+    },
+    "NotificationSettings": {
+      "title": "NotificationSettings",
+      "description": "Owner-only notification delivery preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "announcements": { "type": "boolean" },
+        "privateMessages": { "type": "boolean" },
+        "groupAlerts": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "announcements", "privateMessages", "groupAlerts", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Broadcast announcement visible to signed-in members.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "authorUid", "active", "createdAt"]
+    },
+    "UserRating": {
+      "title": "UserRating",
+      "description": "1-to-5 star member rating from raterUid to targetUid.",
+      "type": "object",
+      "properties": {
+        "raterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "score": { "type": "integer", "minimum": 1, "max": 5 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["raterUid", "targetUid", "score", "createdAt", "updatedAt"]
+    },
+    "UserAvatar": {
+      "title": "UserAvatar",
+      "description": "Compact compressed profile avatar image for a user, isolated from publicProfiles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublic": { "type": "boolean" },
+        "dataUrl": { "type": "string", "minLength": 20, "maxLength": 32000, "pattern": "^data:image/(jpeg|webp);base64,[A-Za-z0-9+/=]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "isPublic", "dataUrl", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Shareable friend invite link created by a member.",
+      "type": "object",
+      "properties": {
+        "inviterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviterName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "inviterUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "message": { "type": "string", "maxLength": 200 },
+        "mode": { "type": "string", "enum": ["multi", "single"] },
+        "status": { "type": "string", "enum": ["active", "claimed", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviterUid", "inviterName", "inviterUsername", "message", "mode", "status", "createdAt", "updatedAt"]
+    },
+    "InviteClaim": {
+      "title": "InviteClaim",
+      "description": "Record of a friend accepting an invitation link.",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "claimerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "claimerName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "claimerUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteId", "inviterUid", "claimerUid", "claimerName", "claimerUsername", "createdAt"]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "User like marker on a Timeline post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "uid", "username", "createdAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Member comment on a Timeline post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "authorUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorUid", "authorName", "authorUsername", "text", "createdAt"]
+    },
+    "Meetup": {
+      "title": "Meetup",
+      "description": "Scheduled group meetup event with pinned Maps venue and optional Meet link.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "hostUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "startsAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "locationName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "locationAddress": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+        "meetUri": { "type": "string", "minLength": 0, "maxLength": 256, "pattern": "^https://meet\\.google\\.com/.+$" },
+        "visibility": { "type": "string", "enum": ["public", "followers"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "hostName", "hostUsername", "title", "description", "startsAtIso", "locationName", "locationAddress", "lat", "lng", "visibility", "createdAt", "updatedAt"]
+    },
+    "MeetupRsvp": {
+      "title": "MeetupRsvp",
+      "description": "Attendee RSVP response on a group meetup event.",
+      "type": "object",
+      "properties": {
+        "meetupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "status": { "type": "string", "enum": ["going", "interested"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["meetupId", "uid", "name", "username", "status", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PrivateUserProfile" },
+      "description": "Owner-only private user profile with PII."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Discoverable public profile directory without PII."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Directed follow records."
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/Block" },
+      "description": "Owner-only blocked user records."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Public and author-scoped timeline posts."
+    },
+    "/followerFeeds/{authorUid}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Path-bound followers-only posts readable by verified followers."
+    },
+    "/requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ChatRequest" },
+      "description": "Chat requests between users."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/Chat" },
+      "description": "Private 1-on-1 and group chats."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside private or group chats."
+    },
+    "/chats/{chatId}/receipts/{userId}": {
+      "schema": { "$ref": "#/entities/ChatReceipt" },
+      "description": "Participant delivery and read receipts inside a chat."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Private notifications delivered to recipientUid."
+    },
+    "/notificationSettings/{userId}": {
+      "schema": { "$ref": "#/entities/NotificationSettings" },
+      "description": "Owner-only notification delivery preferences."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Platform announcements."
+    },
+    "/ratings/{ratingId}": {
+      "schema": { "$ref": "#/entities/UserRating" },
+      "description": "1-to-5 star ratings between members."
+    },
+    "/avatars/{userId}": {
+      "schema": { "$ref": "#/entities/UserAvatar" },
+      "description": "Compact compressed user avatar thumbnails separate from publicProfiles."
+    },
+    "/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Shareable friend invitations created by members."
+    },
+    "/invitations/{inviteId}/claims/{claimerUid}": {
+      "schema": { "$ref": "#/entities/InviteClaim" },
+      "description": "Friend acceptance claims under an invitation link."
+    },
+    "/posts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/PostLike" },
+      "description": "User likes on a Timeline post."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Comments on a Timeline post."
+    },
+    "/meetups/{meetupId}": {
+      "schema": { "$ref": "#/entities/Meetup" },
+      "description": "Group meetup events with pinned Google Maps venues."
+    },
+    "/meetups/{meetupId}/rsvps/{userId}": {
+      "schema": { "$ref": "#/entities/MeetupRsvp" },
+      "description": "Member RSVP status for meetup events."
+    }
+  }
+}
