@@ -1,0 +1,449 @@
+/// <reference types="vite/client" />
+import routerModuleRaw from '../server/bitacornerVideoRouter.mjs?raw';
+import { auth } from './firebase';
+import {
+  VIDEO_MAX_BYTES,
+  VIDEO_MAX_DURATION_SEC,
+  formatBytesHuman,
+  formatVideoDuration,
+} from './validation';
+
+const API_BASE = (
+  (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ||
+  ''
+).replace(/\/+$/, '');
+
+function apiUrl(routePath: string): string {
+  return `${API_BASE}${routePath}`;
+}
+
+export function resolveVideoStreamUrl(storedUrl: string): string {
+  const clean = storedUrl.trim();
+  if (clean.startsWith('/api/videos/')) {
+    return `${API_BASE}${clean}`;
+  }
+  return clean;
+}
+
+export function extractServerVideoId(storedUrl: string | undefined): string | null {
+  if (!storedUrl) return null;
+  const m = /^\/api\/videos\/([a-zA-Z0-9_-]+)\/stream$/.exec(storedUrl.trim());
+  return m ? m[1] : null;
+}
+
+async function getBearerHeader(forceRefresh = false): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sign in with Google first to upload videos');
+  }
+  const token = await user.getIdToken(forceRefresh);
+  return { Authorization: `Bearer ${token}` };
+}
+
+const ALLOWED_VIDEO_EXT = /\.(mp4|m4v|mov|webm|3gp|3g2|ogv|mkv|avi|mpeg|mpg)$/i;
+
+export interface ProbedVideoInfo {
+  file: File;
+  mimeType: string;
+  durationSec: number;
+}
+
+export async function probeVideoDurationSec(file: File): Promise<number> {
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return 0;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.preload = 'metadata';
+  video.muted = true;
+  video.playsInline = true;
+
+  return new Promise<number>((resolve) => {
+    let settled = false;
+    const finish = (secs: number) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeAttribute('src');
+      try {
+        video.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+      URL.revokeObjectURL(objectUrl);
+      resolve(Number.isFinite(secs) && secs > 0 ? Math.round(secs) : 0);
+    };
+
+    const timer = window.setTimeout(() => finish(0), 3000);
+    video.onloadedmetadata = () => finish(video.duration);
+    video.onerror = () => finish(0);
+    video.src = objectUrl;
+  });
+}
+
+export async function validateAndProbeVideo(file: File): Promise<ProbedVideoInfo> {
+  const looksLikeVideo =
+    file.type.startsWith('video/') ||
+    ((!file.type || file.type === 'application/octet-stream') && ALLOWED_VIDEO_EXT.test(file.name));
+
+  if (!looksLikeVideo) {
+    throw new Error('Please choose an MP4, MOV, WebM, MKV, or 3GP video file');
+  }
+  if (file.size <= 0) {
+    throw new Error('Selected video file is empty');
+  }
+  if (file.size > VIDEO_MAX_BYTES) {
+    throw new Error(
+      `Video is ${formatBytesHuman(file.size)}. Maximum upload size is 4 GB.`
+    );
+  }
+
+  const durationSec = await probeVideoDurationSec(file);
+  if (durationSec > VIDEO_MAX_DURATION_SEC) {
+    throw new Error(
+      `Video length (${formatVideoDuration(durationSec)}) exceeds the 60-minute maximum.`
+    );
+  }
+
+  return {
+    file,
+    mimeType: file.type.startsWith('video/') ? file.type.split(';')[0] : 'video/mp4',
+    durationSec,
+  };
+}
+
+export interface VideoUploadProgress {
+  uploadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
+export interface UploadedVideoResult {
+  videoId: string;
+  streamUrl: string;
+  size: number;
+  durationSec: number;
+  mimeType: string;
+}
+
+async function parseApiJsonResponse<T extends { error?: string }>(
+  res: Response,
+  fallbackMessage: string
+): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('application/json')) {
+    const parsed = (await res.json().catch(() => ({}))) as T;
+    if (!res.ok) {
+      throw new Error(parsed.error || `${fallbackMessage} (${res.status})`);
+    }
+    return parsed;
+  }
+  if (contentType.includes('text/html') && res.ok) {
+    throw new Error('Video upload server is unavailable on static hosting. Open the live app URL.');
+  }
+  throw new Error(`${fallbackMessage} (HTTP ${res.status})`);
+}
+
+export async function uploadVideoChunked(
+  info: ProbedVideoInfo,
+  options: {
+    onProgress?: (progress: VideoUploadProgress) => void;
+    signal?: AbortSignal;
+  } = {}
+): Promise<UploadedVideoResult> {
+  let initRes: Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const authHeaders = await getBearerHeader(attempt > 0);
+    initRes = await fetch(apiUrl('/api/videos/init'), {
+      method: 'POST',
+      credentials: 'include',
+      signal: options.signal,
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        fileName: info.file.name,
+        mimeType: info.mimeType,
+        totalBytes: info.file.size,
+        durationSec: info.durationSec,
+      }),
+    });
+    if (initRes.status !== 401 || attempt === 1) break;
+  }
+
+  const initData = await parseApiJsonResponse<{
+    uploadId?: string;
+    videoId?: string;
+    chunkSize?: number;
+    error?: string;
+  }>(initRes!, 'Could not start video upload');
+
+  if (!initData.uploadId || !initData.videoId) {
+    throw new Error(initData.error || 'Could not start video upload');
+  }
+
+  const { uploadId, videoId } = initData;
+  const chunkSize = Math.max(512 * 1024, Math.min(8 * 1024 * 1024, initData.chunkSize || 4 * 1024 * 1024));
+
+  try {
+    let offset = 0;
+    while (offset < info.file.size) {
+      if (options.signal?.aborted) {
+        throw new DOMException('Video upload cancelled', 'AbortError');
+      }
+      const end = Math.min(info.file.size, offset + chunkSize);
+      const blobSlice = info.file.slice(offset, end);
+
+      let attempt = 0;
+      let chunkDone = false;
+      while (!chunkDone) {
+        attempt += 1;
+        try {
+          const headers = await getBearerHeader(attempt > 1);
+          const chunkRes = await fetch(
+            apiUrl(`/api/videos/chunk/${encodeURIComponent(uploadId)}?offset=${offset}`),
+            {
+              method: 'PUT',
+              credentials: 'include',
+              signal: options.signal,
+              headers: {
+                ...headers,
+                'Content-Type': 'application/octet-stream',
+              },
+              body: blobSlice,
+            }
+          );
+          if (!chunkRes.ok) {
+            const errBody = (await chunkRes.json().catch(() => ({}))) as { error?: string };
+            if ((chunkRes.status === 401 || chunkRes.status >= 500) && attempt < 3) {
+              await new Promise((r) => window.setTimeout(r, 500 * attempt));
+              continue;
+            }
+            throw new Error(errBody.error || `Chunk upload failed (${chunkRes.status})`);
+          }
+          chunkDone = true;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          if (attempt >= 3) throw err;
+          await new Promise((r) => window.setTimeout(r, 600 * attempt));
+        }
+      }
+
+      offset = end;
+      options.onProgress?.({
+        uploadedBytes: offset,
+        totalBytes: info.file.size,
+        percent: Math.min(100, Math.round((offset / info.file.size) * 100)),
+      });
+    }
+
+    const completeHeaders = await getBearerHeader();
+    const completeRes = await fetch(apiUrl(`/api/videos/complete/${encodeURIComponent(uploadId)}`), {
+      method: 'POST',
+      credentials: 'include',
+      signal: options.signal,
+      headers: completeHeaders,
+    });
+    const completeData = await parseApiJsonResponse<UploadedVideoResult & { error?: string }>(
+      completeRes,
+      'Could not finish video upload'
+    );
+    if (!completeData.streamUrl) {
+      throw new Error(completeData.error || 'Could not finish video upload');
+    }
+    return completeData;
+  } catch (err) {
+    void deleteServerVideoById(videoId).catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function deleteServerVideoById(videoId: string): Promise<void> {
+  if (!auth.currentUser) return;
+  const headers = await getBearerHeader();
+  await fetch(apiUrl(`/api/videos/${encodeURIComponent(videoId)}`), {
+    method: 'DELETE',
+    credentials: 'include',
+    headers,
+  }).catch(() => undefined);
+}
+
+const CLIENT_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function clientCrc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc = CLIENT_CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildClientZipBlob(entries: Array<{ name: string; content: string }>): Blob {
+  const enc = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+
+  const now = new Date();
+  const dosTime =
+    ((now.getHours() & 0x1f) << 11) |
+    ((now.getMinutes() & 0x3f) << 5) |
+    ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((now.getMonth() + 1) & 0x0f) << 5) |
+    (now.getDate() & 0x1f);
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name);
+    const dataBytes = enc.encode(entry.content);
+    const checksum = clientCrc32(dataBytes);
+
+    const local = new Uint8Array(30);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true); // stored
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, checksum, true);
+    lv.setUint32(18, dataBytes.length, true);
+    lv.setUint32(22, dataBytes.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+
+    const central = new Uint8Array(46);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
+    cv.setUint32(16, checksum, true);
+    cv.setUint32(20, dataBytes.length, true);
+    cv.setUint32(24, dataBytes.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+
+    localParts.push(local, nameBytes, dataBytes);
+    centralParts.push(central, nameBytes);
+    offset += local.length + nameBytes.length + dataBytes.length;
+  }
+
+  let centralLength = 0;
+  for (const part of centralParts) centralLength += part.length;
+
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralLength, true);
+  ev.setUint32(16, offset, true);
+
+  const blobParts: BlobPart[] = [...localParts, ...centralParts, eocd].map(
+    (part) => new Uint8Array(part)
+  );
+  return new Blob(blobParts, { type: 'application/zip' });
+}
+
+function buildFallbackVideoRouterZip(): Blob {
+  const exampleServer = `import express from 'express';
+import { createVideoUploadRouter } from './bitacornerVideoRouter.mjs';
+
+const app = express();
+app.set('trust proxy', 1);
+
+app.get('/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.use(
+  '/api/videos',
+  createVideoUploadRouter({
+    // Add your frontend URL(s) if hosted on a separate domain:
+    // allowedOrigins: ['https://your-frontend-domain.com'],
+  })
+);
+
+const port = Number(process.env.PORT || 3000);
+app.listen(port, '0.0.0.0', () => {
+  console.log(\`Bitacorner video server listening on http://0.0.0.0:\${port}\`);
+});
+`;
+  const pkg = `${JSON.stringify(
+    {
+      name: 'bitacorner-video-router',
+      version: '1.0.0',
+      private: true,
+      type: 'module',
+      scripts: { start: 'node server.mjs' },
+      dependencies: { express: '^5.1.0' },
+    },
+    null,
+    2
+  )}\n`;
+  const readme = `# Bitacorner Video Upload Router (Node.js)
+
+Supports chunked uploads up to 4 GB / 60 minutes (TikTok spec) and HTTP 206 Range streaming.
+
+## Quick start
+
+1. Run \`npm install\`
+2. Run \`npm start\`
+3. Or import \`bitacornerVideoRouter.mjs\` into your existing Node.js Express app:
+   \`app.use('/api/videos', createVideoUploadRouter());\`
+`;
+
+  return buildClientZipBlob([
+    { name: 'bitacorner-video-router/bitacornerVideoRouter.mjs', content: routerModuleRaw },
+    { name: 'bitacorner-video-router/server.mjs', content: exampleServer },
+    { name: 'bitacorner-video-router/package.json', content: pkg },
+    { name: 'bitacorner-video-router/README.md', content: readme },
+  ]);
+}
+
+export async function downloadVideoRouterZip(): Promise<void> {
+  let zipBlob: Blob | null = null;
+  try {
+    const res = await fetch(apiUrl('/api/downloads/bitacorner-video-router.zip'), {
+      credentials: 'include',
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && contentType.includes('application/zip')) {
+      zipBlob = await res.blob();
+    }
+  } catch {
+    // Fall back to client-side ZIP bundle
+  }
+
+  if (!zipBlob) {
+    zipBlob = buildFallbackVideoRouterZip();
+  }
+
+  const objectUrl = URL.createObjectURL(zipBlob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = 'bitacorner-video-router.zip';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  window.setTimeout(() => {
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+  }, 1500);
+}

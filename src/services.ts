@@ -1,0 +1,2303 @@
+import {
+  getRedirectResult,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+  type UserCredential,
+} from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { auth, db, googleProvider } from './firebase';
+import { handleFirestoreError, OperationType } from './firestoreErrors';
+import {
+  AVATAR_DATA_URL_MAX,
+  AVATAR_DATA_URL_REGEX,
+  BIO_MAX,
+  CATEGORY_MAX,
+  CHAT_MESSAGE_MAX,
+  COMMENT_MAX,
+  INVITE_MESSAGE_MAX,
+  MEETUP_DESC_MAX,
+  MEETUP_LOC_ADDR_MAX,
+  MEETUP_LOC_NAME_MAX,
+  MEETUP_TIME_MAX,
+  MEETUP_TITLE_MAX,
+  MEETUP_URL_MAX,
+  MEETUP_URL_REGEX,
+  PHOTO_URL_MAX,
+  PHOTO_URL_REGEX,
+  POST_MAX,
+  PRICE_LABEL_MAX,
+  REQUEST_MESSAGE_MAX,
+  VIDEO_MAX_BYTES,
+  VIDEO_MAX_DURATION_SEC,
+  VIDEO_MIME_REGEX,
+  VIDEO_URL_MAX,
+  VIDEO_URL_REGEX,
+  isValidMediaImageUrl,
+  sanitizeName,
+  sanitizeUsername,
+} from './validation';
+
+export interface PrivateUserProfile {
+  uid: string;
+  name: string;
+  username: string;
+  email: string;
+  bio: string;
+  availableToTalk: boolean;
+  tier: 'Basic' | 'Premium';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PublicProfile {
+  uid: string;
+  name: string;
+  username: string;
+  bio: string;
+  category: string;
+  priceLabel: string;
+  availableToTalk: boolean;
+  isPublic: boolean;
+  verified: boolean;
+  tier: 'Basic' | 'Premium';
+  photoUrl?: string;
+  createdAt?: { seconds?: number };
+  updatedAt?: { seconds?: number };
+}
+
+export interface FollowRecord {
+  id: string;
+  followerUid: string;
+  targetUid: string;
+  targetUsername: string;
+  createdAt?: unknown;
+}
+
+export interface BlockRecord {
+  id: string;
+  blockerUid: string;
+  blockedUid: string;
+  blockedName: string;
+  blockedUsername: string;
+  createdAt?: unknown;
+}
+
+export interface PostVideoAttachment {
+  videoUrl: string;
+  videoMime: string;
+  videoSize: number;
+  videoDurationSec: number;
+}
+
+export interface PostRecord {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  authorUsername: string;
+  text: string;
+  visibility: 'public' | 'followers';
+  videoUrl?: string;
+  videoMime?: string;
+  videoSize?: number;
+  videoDurationSec?: number;
+  imageDataUrl?: string;
+  createdAt?: { seconds?: number };
+  updatedAt?: { seconds?: number };
+}
+
+export interface PostLikeRecord {
+  postId: string;
+  uid: string;
+  username: string;
+  createdAt?: TimestampLike;
+}
+
+export interface PostCommentRecord {
+  id: string;
+  postId: string;
+  authorUid: string;
+  authorName: string;
+  authorUsername: string;
+  text: string;
+  createdAt?: TimestampLike;
+}
+
+export interface MeetupRecord {
+  id: string;
+  hostUid: string;
+  hostName: string;
+  hostUsername: string;
+  title: string;
+  description: string;
+  startsAtIso: string;
+  locationName: string;
+  locationAddress: string;
+  lat: number;
+  lng: number;
+  meetUri?: string;
+  visibility: 'public' | 'followers';
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
+}
+
+export interface MeetupRsvpRecord {
+  meetupId: string;
+  uid: string;
+  name: string;
+  username: string;
+  status: 'going' | 'interested';
+  updatedAt?: TimestampLike;
+}
+
+export interface ChatRequestRecord {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderUsername: string;
+  recipientUid: string;
+  recipientName: string;
+  recipientUsername: string;
+  message: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt?: { seconds?: number };
+  updatedAt?: { seconds?: number };
+}
+
+export interface ChatRecord {
+  id: string;
+  participantIds: string[];
+  isGroup: boolean;
+  title: string;
+  participantSummary: string;
+  createdByUid: string;
+  lastMessage: string;
+  createdAt?: { seconds?: number };
+  updatedAt?: { seconds?: number };
+}
+
+export interface TimestampLike {
+  seconds?: number;
+  nanoseconds?: number;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  chatId: string;
+  senderUid: string;
+  senderUsername: string;
+  text: string;
+  imageDataUrl?: string;
+  createdAt?: TimestampLike;
+  pending?: boolean;
+}
+
+export interface ChatReceiptRecord {
+  uid: string;
+  deliveredAt?: TimestampLike;
+  readAt?: TimestampLike;
+  updatedAt?: TimestampLike;
+}
+
+export function getTimestampMs(ts?: TimestampLike | null): number {
+  if (!ts || typeof ts.seconds !== 'number') return 0;
+  return ts.seconds * 1000 + Math.floor((ts.nanoseconds ?? 0) / 1e6);
+}
+
+export interface NotificationRecord {
+  id: string;
+  recipientUid: string;
+  actorUid: string;
+  actorUsername: string;
+  type: 'follow' | 'request' | 'message' | 'group_message' | 'invite' | 'like' | 'comment';
+  text: string;
+  read: boolean;
+  createdAt?: { seconds?: number };
+}
+
+export interface NotificationSettingsRecord {
+  uid: string;
+  announcements: boolean;
+  privateMessages: boolean;
+  groupAlerts: boolean;
+  updatedAt?: unknown;
+}
+
+export interface AnnouncementRecord {
+  id: string;
+  title: string;
+  body: string;
+  authorUid: string;
+  active: boolean;
+  createdAt?: TimestampLike;
+}
+
+export interface UserRatingRecord {
+  id: string;
+  raterUid: string;
+  targetUid: string;
+  score: number;
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
+}
+
+export interface UserAvatarRecord {
+  uid: string;
+  isPublic: boolean;
+  dataUrl: string;
+  updatedAt?: TimestampLike;
+}
+
+export interface InvitationRecord {
+  id: string;
+  inviterUid: string;
+  inviterName: string;
+  inviterUsername: string;
+  message: string;
+  mode: 'multi' | 'single';
+  status: 'active' | 'claimed' | 'revoked';
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
+}
+
+export interface InviteClaimRecord {
+  id: string;
+  inviteId: string;
+  inviterUid: string;
+  claimerUid: string;
+  claimerName: string;
+  claimerUsername: string;
+  createdAt?: TimestampLike;
+}
+
+export async function completePendingGoogleRedirect(): Promise<UserCredential | null> {
+  try {
+    return await getRedirectResult(auth);
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/no-auth-event' || code === 'auth/web-storage-unsupported') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function signInWithGoogle(): Promise<'popup' | 'redirect'> {
+  try {
+    await signInWithPopup(auth, googleProvider);
+    return 'popup';
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+    if (
+      isTopLevelWindow &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return 'redirect';
+    }
+    throw error;
+  }
+}
+
+export async function signOutUser() {
+  return signOut(auth);
+}
+
+export async function ensureUserProfiles(user: User): Promise<{
+  privateProfile: PrivateUserProfile;
+  publicProfile: PublicProfile;
+  notificationSettings: NotificationSettingsRecord;
+  isNewUser: boolean;
+}> {
+  const uid = user.uid;
+  const name = sanitizeName(user.displayName || user.email?.split('@')[0]);
+  const username = sanitizeUsername(user.email?.split('@')[0] || user.displayName, uid);
+  const email = (user.email || `${uid}@bitacorner.app`).slice(0, 200);
+
+  const privateRef = doc(db, 'users', uid);
+  let privateSnap;
+  try {
+    privateSnap = await getDoc(privateRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
+
+  let privateProfile: PrivateUserProfile;
+  if (!privateSnap.exists()) {
+    const newPrivate: PrivateUserProfile = {
+      uid,
+      name,
+      username,
+      email,
+      bio: '',
+      availableToTalk: true,
+      tier: 'Basic',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(privateRef, newPrivate);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
+    }
+    privateProfile = newPrivate;
+  } else {
+    privateProfile = privateSnap.data() as PrivateUserProfile;
+  }
+
+  const publicRef = doc(db, 'publicProfiles', uid);
+  let publicSnap;
+  try {
+    publicSnap = await getDoc(publicRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `publicProfiles/${uid}`);
+  }
+
+  const isNewUser = !privateSnap.exists() || !publicSnap.exists();
+
+  let publicProfile: PublicProfile;
+  if (!publicSnap.exists()) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const newPublic: PublicProfile = {
+      uid,
+      name: privateProfile.name,
+      username: privateProfile.username,
+      bio: privateProfile.bio,
+      category: '',
+      priceLabel: 'Free',
+      availableToTalk: privateProfile.availableToTalk,
+      isPublic: true,
+      verified: false,
+      tier: privateProfile.tier,
+      photoUrl: '',
+      createdAt: { seconds: nowSec },
+      updatedAt: { seconds: nowSec },
+    };
+    try {
+      await setDoc(publicRef, {
+        ...newPublic,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `publicProfiles/${uid}`);
+    }
+    publicProfile = newPublic;
+  } else {
+    publicProfile = publicSnap.data() as PublicProfile;
+  }
+
+  const settingsRef = doc(db, 'notificationSettings', uid);
+  let settingsSnap;
+  try {
+    settingsSnap = await getDoc(settingsRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `notificationSettings/${uid}`);
+  }
+
+  let notificationSettings: NotificationSettingsRecord;
+  if (!settingsSnap.exists()) {
+    const defaults: NotificationSettingsRecord = {
+      uid,
+      announcements: true,
+      privateMessages: true,
+      groupAlerts: true,
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(settingsRef, defaults);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `notificationSettings/${uid}`);
+    }
+    notificationSettings = defaults;
+  } else {
+    notificationSettings = settingsSnap.data() as NotificationSettingsRecord;
+  }
+
+  return { privateProfile, publicProfile, notificationSettings, isNewUser };
+}
+
+export async function updateMyProfiles(
+  uid: string,
+  updates: {
+    name?: string;
+    username?: string;
+    bio?: string;
+    availableToTalk?: boolean;
+    category?: string;
+    priceLabel?: string;
+    isPublic?: boolean;
+    photoUrl?: string;
+  }
+): Promise<void> {
+  const privateUpdates: Record<string, unknown> = {};
+  const publicUpdates: Record<string, unknown> = {};
+
+  if (updates.name !== undefined) {
+    const clean = updates.name.trim().slice(0, 50);
+    privateUpdates.name = clean;
+    publicUpdates.name = clean;
+  }
+  if (updates.username !== undefined) {
+    const clean = updates.username.trim().toLowerCase();
+    privateUpdates.username = clean;
+    publicUpdates.username = clean;
+  }
+  if (updates.bio !== undefined) {
+    const clean = updates.bio.trim().slice(0, BIO_MAX);
+    privateUpdates.bio = clean;
+    publicUpdates.bio = clean;
+  }
+  if (updates.availableToTalk !== undefined) {
+    privateUpdates.availableToTalk = updates.availableToTalk;
+    publicUpdates.availableToTalk = updates.availableToTalk;
+  }
+  if (updates.category !== undefined) {
+    publicUpdates.category = updates.category.trim().slice(0, CATEGORY_MAX);
+  }
+  if (updates.priceLabel !== undefined) {
+    publicUpdates.priceLabel = updates.priceLabel.trim().slice(0, PRICE_LABEL_MAX) || 'Free';
+  }
+  if (updates.isPublic !== undefined) {
+    publicUpdates.isPublic = updates.isPublic;
+  }
+  if (updates.photoUrl !== undefined) {
+    const clean = updates.photoUrl.trim().slice(0, PHOTO_URL_MAX);
+    if (clean === '' || PHOTO_URL_REGEX.test(clean)) {
+      publicUpdates.photoUrl = clean;
+    }
+  }
+
+  if (Object.keys(privateUpdates).length > 0) {
+    privateUpdates.updatedAt = serverTimestamp();
+    try {
+      await updateDoc(doc(db, 'users', uid), privateUpdates);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+    }
+  }
+
+  if (Object.keys(publicUpdates).length > 0) {
+    publicUpdates.updatedAt = serverTimestamp();
+    try {
+      await updateDoc(doc(db, 'publicProfiles', uid), publicUpdates);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `publicProfiles/${uid}`);
+    }
+  }
+
+  if (updates.isPublic !== undefined) {
+    await updateDoc(doc(db, 'avatars', uid), {
+      isPublic: updates.isPublic,
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+  }
+}
+
+export async function uploadProfilePhoto(
+  uid: string,
+  dataUrl: string,
+  isPublic: boolean
+): Promise<string> {
+  const clean = dataUrl.trim();
+  if (clean.length > AVATAR_DATA_URL_MAX || !AVATAR_DATA_URL_REGEX.test(clean)) {
+    throw new Error('Processed photo exceeded size limit');
+  }
+  const path = `avatars/${uid}`;
+  try {
+    await setDoc(doc(db, 'avatars', uid), {
+      uid,
+      isPublic,
+      dataUrl: clean,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+  await updateMyProfiles(uid, { photoUrl: '' });
+  return clean;
+}
+
+export async function setGoogleProfilePhoto(
+  uid: string,
+  googleUrl: string
+): Promise<string> {
+  const clean = googleUrl.trim().slice(0, PHOTO_URL_MAX);
+  if (!PHOTO_URL_REGEX.test(clean)) {
+    throw new Error('Invalid Google photo URL');
+  }
+  await updateMyProfiles(uid, { photoUrl: clean });
+  await deleteDoc(doc(db, 'avatars', uid)).catch(() => undefined);
+  return clean;
+}
+
+export async function removeProfilePhoto(uid: string): Promise<void> {
+  await deleteDoc(doc(db, 'avatars', uid)).catch(() => undefined);
+  await updateMyProfiles(uid, { photoUrl: '' });
+}
+
+export async function fetchMyAvatar(uid: string): Promise<string> {
+  try {
+    const snap = await getDoc(doc(db, 'avatars', uid));
+    if (!snap.exists()) return '';
+    return (snap.data() as UserAvatarRecord).dataUrl || '';
+  } catch {
+    return '';
+  }
+}
+
+export function subscribePublicAvatars(
+  onData: (avatars: Map<string, string>) => void
+): Unsubscribe {
+  const path = 'avatars';
+  const q = query(collection(db, path), where('isPublic', '==', true), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map = new Map<string, string>();
+      snap.docs.forEach((d) => {
+        const rec = d.data() as UserAvatarRecord;
+        if (rec.uid && rec.dataUrl) map.set(rec.uid, rec.dataUrl);
+      });
+      onData(map);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function updateNotificationSettings(
+  uid: string,
+  updates: Partial<Pick<NotificationSettingsRecord, 'announcements' | 'privateMessages' | 'groupAlerts'>>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'notificationSettings', uid), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `notificationSettings/${uid}`);
+  }
+}
+
+export async function touchMyPresence(
+  uid: string,
+  availableToTalk: boolean
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'publicProfiles', uid), {
+      availableToTalk,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal presence heartbeat
+  }
+}
+
+export async function fetchPublicProfiles(): Promise<PublicProfile[]> {
+  try {
+    const q = query(
+      collection(db, 'publicProfiles'),
+      where('isPublic', '==', true),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data({ serverTimestamps: 'estimate' }) as PublicProfile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'publicProfiles');
+  }
+}
+
+export function subscribePublicProfiles(
+  onData: (profiles: PublicProfile[]) => void
+): Unsubscribe {
+  const path = 'publicProfiles';
+  const q = query(collection(db, path), where('isPublic', '==', true), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data({ serverTimestamps: 'estimate' }) as PublicProfile));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function fetchMyFollowing(uid: string): Promise<FollowRecord[]> {
+  try {
+    const q = query(collection(db, 'follows'), where('followerUid', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FollowRecord, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'follows');
+  }
+}
+
+export function subscribeFollowing(
+  uid: string,
+  onData: (items: FollowRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'follows'), where('followerUid', '==', uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FollowRecord, 'id'>) })));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'follows');
+    }
+  );
+}
+
+export async function fetchMyFollowers(uid: string): Promise<FollowRecord[]> {
+  try {
+    const q = query(collection(db, 'follows'), where('targetUid', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FollowRecord, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'follows');
+  }
+}
+
+export function subscribeMyFollowers(
+  uid: string,
+  onData: (items: FollowRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'follows'), where('targetUid', '==', uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FollowRecord, 'id'>) })));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'follows');
+    }
+  );
+}
+
+export async function isUsernameTaken(username: string, excludeUid: string): Promise<boolean> {
+  const clean = username.trim().toLowerCase();
+  if (!clean) return false;
+  try {
+    const q = query(
+      collection(db, 'publicProfiles'),
+      where('isPublic', '==', true),
+      where('username', '==', clean),
+      limit(5)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.some((d) => d.id !== excludeUid);
+  } catch {
+    return false;
+  }
+}
+
+export async function toggleFollowUser(
+  actor: PublicProfile,
+  target: PublicProfile,
+  currentlyFollowing: boolean
+): Promise<boolean> {
+  const followId = `${actor.uid}_${target.uid}`;
+  const ref = doc(db, 'follows', followId);
+  if (currentlyFollowing) {
+    try {
+      await deleteDoc(ref);
+      return false;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `follows/${followId}`);
+    }
+  } else {
+    try {
+      await setDoc(ref, {
+        followerUid: actor.uid,
+        targetUid: target.uid,
+        targetUsername: target.username,
+        createdAt: serverTimestamp(),
+      });
+      await createNotification({
+        recipientUid: target.uid,
+        actorUid: actor.uid,
+        actorUsername: actor.username,
+        type: 'follow',
+        text: `@${actor.username} started following you`,
+      });
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `follows/${followId}`);
+    }
+  }
+}
+
+export async function fetchMyBlocks(uid: string): Promise<BlockRecord[]> {
+  try {
+    const q = query(collection(db, 'blocks'), where('blockerUid', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BlockRecord, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'blocks');
+  }
+}
+
+export function subscribeMyBlocks(
+  uid: string,
+  onData: (items: BlockRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'blocks'), where('blockerUid', '==', uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BlockRecord, 'id'>) })));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'blocks');
+    }
+  );
+}
+
+export async function blockUser(actorUid: string, target: PublicProfile): Promise<void> {
+  const blockId = `${actorUid}_${target.uid}`;
+  try {
+    await setDoc(doc(db, 'blocks', blockId), {
+      blockerUid: actorUid,
+      blockedUid: target.uid,
+      blockedName: target.name,
+      blockedUsername: target.username,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `blocks/${blockId}`);
+  }
+}
+
+export async function unblockUser(actorUid: string, targetUid: string): Promise<void> {
+  const blockId = `${actorUid}_${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'blocks', blockId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `blocks/${blockId}`);
+  }
+}
+
+export async function fetchFollowerFeedPosts(
+  uid: string,
+  following: FollowRecord[]
+): Promise<PostRecord[]> {
+  const targetUids = Array.from(
+    new Set(
+      following
+        .filter((f) => f.targetUid && f.targetUid !== uid && f.id === `${uid}_${f.targetUid}`)
+        .map((f) => f.targetUid)
+    )
+  ).slice(0, 10);
+
+  if (!targetUids.length) return [];
+
+  const results = await Promise.all(
+    targetUids.map(async (targetUid) => {
+      const path = `followerFeeds/${targetUid}/posts`;
+      try {
+        const snap = await getDocs(query(collection(db, 'followerFeeds', targetUid, 'posts'), limit(15)));
+        return snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data({ serverTimestamps: 'estimate' }) as Omit<PostRecord, 'id'>),
+        }));
+      } catch (error) {
+        const stillFollowing = await getDoc(doc(db, 'follows', `${uid}_${targetUid}`)).catch(() => null);
+        if (stillFollowing && !stillFollowing.exists()) {
+          return [];
+        }
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    })
+  );
+
+  return results
+    .flat()
+    .sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+}
+
+export async function fetchPostsFeed(
+  uid: string | null,
+  following: FollowRecord[]
+): Promise<PostRecord[]> {
+  const map = new Map<string, PostRecord>();
+
+  try {
+    const publicSnap = await getDocs(
+      query(collection(db, 'posts'), where('visibility', '==', 'public'), limit(30))
+    );
+    publicSnap.docs.forEach((d) =>
+      map.set(d.id, { id: d.id, ...(d.data({ serverTimestamps: 'estimate' }) as Omit<PostRecord, 'id'>) })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'posts');
+  }
+
+  if (uid) {
+    try {
+      const mySnap = await getDocs(
+        query(collection(db, 'posts'), where('authorUid', '==', uid), limit(20))
+      );
+      mySnap.docs.forEach((d) =>
+        map.set(d.id, { id: d.id, ...(d.data({ serverTimestamps: 'estimate' }) as Omit<PostRecord, 'id'>) })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'posts');
+    }
+
+    const followerPosts = await fetchFollowerFeedPosts(uid, following);
+    followerPosts.forEach((p) => map.set(p.id, p));
+  }
+
+  return Array.from(map.values()).sort(
+    (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+  );
+}
+
+export function subscribePublicPosts(
+  onData: (posts: PostRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'posts'), where('visibility', '==', 'public'), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<PostRecord, 'id'>),
+      }));
+      list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'posts');
+    }
+  );
+}
+
+export function subscribeMyPosts(
+  uid: string,
+  onData: (posts: PostRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'posts'), where('authorUid', '==', uid), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<PostRecord, 'id'>),
+      }));
+      list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'posts');
+    }
+  );
+}
+
+export async function createPost(
+  author: PublicProfile,
+  text: string,
+  visibility: 'public' | 'followers' = 'public',
+  video?: PostVideoAttachment | null,
+  imageDataUrl?: string | null
+): Promise<void> {
+  const clean = text.trim().slice(0, POST_MAX);
+  const hasVideo =
+    video &&
+    VIDEO_URL_REGEX.test(video.videoUrl.trim()) &&
+    video.videoUrl.trim().length <= VIDEO_URL_MAX;
+  const cleanImage = (imageDataUrl ?? '').trim();
+  const hasImage = !hasVideo && isValidMediaImageUrl(cleanImage);
+  if (!clean && !hasVideo && !hasImage) return;
+
+  const postRef = doc(collection(db, 'posts'));
+  const payload: Record<string, unknown> = {
+    authorUid: author.uid,
+    authorName: author.name,
+    authorUsername: author.username,
+    text: clean,
+    visibility,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (hasVideo && video) {
+    payload.videoUrl = video.videoUrl.trim();
+    if (VIDEO_MIME_REGEX.test(video.videoMime)) {
+      payload.videoMime = video.videoMime.slice(0, 80);
+    }
+    const cleanSize = Math.floor(video.videoSize);
+    if (Number.isFinite(cleanSize) && cleanSize >= 1 && cleanSize <= VIDEO_MAX_BYTES) {
+      payload.videoSize = cleanSize;
+    }
+    const cleanDur = Math.max(0, Math.min(VIDEO_MAX_DURATION_SEC, Math.round(video.videoDurationSec)));
+    payload.videoDurationSec = cleanDur;
+  } else if (hasImage) {
+    payload.imageDataUrl = cleanImage;
+  }
+
+  try {
+    await setDoc(postRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `posts/${postRef.id}`);
+  }
+  if (visibility === 'followers') {
+    const followerPostRef = doc(db, 'followerFeeds', author.uid, 'posts', postRef.id);
+    try {
+      await setDoc(followerPostRef, payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `followerFeeds/${author.uid}/posts/${postRef.id}`);
+    }
+  }
+}
+
+export async function updatePost(
+  postId: string,
+  author: PublicProfile,
+  text: string,
+  visibility: 'public' | 'followers',
+  existingPost?: PostRecord
+): Promise<void> {
+  const clean = text.trim().slice(0, POST_MAX);
+  const hasExistingVideo = Boolean(existingPost?.videoUrl && VIDEO_URL_REGEX.test(existingPost.videoUrl));
+  const hasExistingImage = Boolean(existingPost?.imageDataUrl && isValidMediaImageUrl(existingPost.imageDataUrl));
+  if (!clean && !hasExistingVideo && !hasExistingImage) return;
+  try {
+    await updateDoc(doc(db, 'posts', postId), {
+      text: clean,
+      visibility,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `posts/${postId}`);
+  }
+
+  const followerPostRef = doc(db, 'followerFeeds', author.uid, 'posts', postId);
+  const followerPath = `followerFeeds/${author.uid}/posts/${postId}`;
+  if (visibility === 'followers') {
+    let snap;
+    try {
+      snap = await getDoc(followerPostRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, followerPath);
+    }
+    if (snap.exists()) {
+      try {
+        await updateDoc(followerPostRef, {
+          text: clean,
+          visibility: 'followers',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, followerPath);
+      }
+    } else {
+      const followerPayload: Record<string, unknown> = {
+        authorUid: author.uid,
+        authorName: author.name,
+        authorUsername: author.username,
+        text: clean,
+        visibility: 'followers',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (hasExistingVideo && existingPost) {
+        followerPayload.videoUrl = existingPost.videoUrl;
+        if (existingPost.videoMime) followerPayload.videoMime = existingPost.videoMime;
+        if (typeof existingPost.videoSize === 'number') followerPayload.videoSize = existingPost.videoSize;
+        if (typeof existingPost.videoDurationSec === 'number') {
+          followerPayload.videoDurationSec = existingPost.videoDurationSec;
+        }
+      } else if (hasExistingImage && existingPost?.imageDataUrl) {
+        followerPayload.imageDataUrl = existingPost.imageDataUrl;
+      }
+      try {
+        await setDoc(followerPostRef, followerPayload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, followerPath);
+      }
+    }
+  } else {
+    try {
+      await deleteDoc(followerPostRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, followerPath);
+    }
+  }
+}
+
+export async function deletePost(postId: string, authorUid?: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'posts', postId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `posts/${postId}`);
+  }
+  if (authorUid) {
+    try {
+      await deleteDoc(doc(db, 'followerFeeds', authorUid, 'posts', postId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `followerFeeds/${authorUid}/posts/${postId}`);
+    }
+  }
+}
+
+export async function fetchRequests(
+  uid: string,
+  direction: 'Incoming' | 'Outgoing'
+): Promise<ChatRequestRecord[]> {
+  const field = direction === 'Incoming' ? 'recipientUid' : 'senderUid';
+  try {
+    const q = query(collection(db, 'requests'), where(field, '==', uid), limit(30));
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data({ serverTimestamps: 'estimate' }) as Omit<ChatRequestRecord, 'id'>),
+    }));
+    return list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'requests');
+  }
+}
+
+export function subscribeRequests(
+  uid: string,
+  direction: 'Incoming' | 'Outgoing',
+  onData: (items: ChatRequestRecord[]) => void
+): Unsubscribe {
+  const field = direction === 'Incoming' ? 'recipientUid' : 'senderUid';
+  const q = query(collection(db, 'requests'), where(field, '==', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<ChatRequestRecord, 'id'>),
+      }));
+      list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'requests');
+    }
+  );
+}
+
+export async function cancelChatRequest(requestId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'requests', requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `requests/${requestId}`);
+  }
+}
+
+export async function sendChatRequest(
+  sender: PublicProfile,
+  recipient: PublicProfile,
+  message: string
+): Promise<void> {
+  const clean = (message.trim() || `Hi ${recipient.name}, I'd love to connect!`).slice(
+    0,
+    REQUEST_MESSAGE_MAX
+  );
+  try {
+    await addDoc(collection(db, 'requests'), {
+      senderUid: sender.uid,
+      senderName: sender.name,
+      senderUsername: sender.username,
+      recipientUid: recipient.uid,
+      recipientName: recipient.name,
+      recipientUsername: recipient.username,
+      message: clean,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await createNotification({
+      recipientUid: recipient.uid,
+      actorUid: sender.uid,
+      actorUsername: sender.username,
+      type: 'request',
+      text: `@${sender.username} sent you a chat request`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'requests');
+  }
+}
+
+export async function respondToChatRequest(
+  reqItem: ChatRequestRecord,
+  myProfile: PublicProfile,
+  decision: 'accepted' | 'declined'
+): Promise<string | null> {
+  try {
+    await updateDoc(doc(db, 'requests', reqItem.id), {
+      status: decision,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `requests/${reqItem.id}`);
+  }
+
+  let createdChatId: string | null = null;
+  if (decision === 'accepted') {
+    const sorted = [reqItem.senderUid, reqItem.recipientUid].sort();
+    const chatId = `${sorted[0]}_${sorted[1]}`;
+    const chatRef = doc(db, 'chats', chatId);
+    let existingChat;
+    try {
+      existingChat = await getDoc(chatRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `chats/${chatId}`);
+    }
+    if (!existingChat.exists()) {
+      try {
+        await setDoc(chatRef, {
+          participantIds: sorted,
+          isGroup: false,
+          title: `${reqItem.senderName} & ${reqItem.recipientName}`.slice(0, 60),
+          participantSummary: `${reqItem.senderName}, ${reqItem.recipientName}`.slice(0, 200),
+          createdByUid: myProfile.uid,
+          lastMessage: reqItem.message.slice(0, REQUEST_MESSAGE_MAX),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `chats/${chatId}`);
+      }
+    }
+    createdChatId = chatId;
+  }
+
+  await createNotification({
+    recipientUid: reqItem.senderUid,
+    actorUid: myProfile.uid,
+    actorUsername: myProfile.username,
+    type: 'request',
+    text: `@${myProfile.username} ${decision} your chat request`,
+  });
+
+  return createdChatId;
+}
+
+export async function startOrOpenDirectChat(
+  me: PublicProfile,
+  other: PublicProfile
+): Promise<string> {
+  const sorted = [me.uid, other.uid].sort();
+  const chatId = `${sorted[0]}_${sorted[1]}`;
+  const chatRef = doc(db, 'chats', chatId);
+  let snap;
+  try {
+    snap = await getDoc(chatRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `chats/${chatId}`);
+  }
+  if (!snap.exists()) {
+    try {
+      await setDoc(chatRef, {
+        participantIds: sorted,
+        isGroup: false,
+        title: `${me.name} & ${other.name}`.slice(0, 60),
+        participantSummary: `${me.name}, ${other.name}`.slice(0, 200),
+        createdByUid: me.uid,
+        lastMessage: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `chats/${chatId}`);
+    }
+  }
+  return chatId;
+}
+
+export async function createGroupChat(
+  me: PublicProfile,
+  title: string,
+  members: PublicProfile[]
+): Promise<string> {
+  const uniqueUids = Array.from(new Set([me.uid, ...members.map((m) => m.uid)])).slice(0, 20);
+  if (uniqueUids.length < 2) {
+    throw new Error('Select at least one other member for a group chat');
+  }
+  const cleanTitle = title.trim().slice(0, 60) || 'Group Chat';
+  const summary = [me.name, ...members.map((m) => m.name)].join(', ').slice(0, 200);
+  try {
+    const docRef = await addDoc(collection(db, 'chats'), {
+      participantIds: uniqueUids,
+      isGroup: true,
+      title: cleanTitle,
+      participantSummary: summary,
+      createdByUid: me.uid,
+      lastMessage: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await Promise.all(
+      uniqueUids
+        .filter((id) => id !== me.uid)
+        .map((recipientUid) =>
+          createNotification({
+            recipientUid,
+            actorUid: me.uid,
+            actorUsername: me.username,
+            type: 'group_message',
+            text: `@${me.username} added you to group "${cleanTitle}"`,
+          })
+        )
+    );
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'chats');
+  }
+}
+
+export async function fetchMyChats(uid: string): Promise<ChatRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'chats'),
+      where('participantIds', 'array-contains', uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data({ serverTimestamps: 'estimate' }) as Omit<ChatRecord, 'id'>),
+    }));
+    return list.sort((a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'chats');
+  }
+}
+
+export function subscribeMyChats(
+  uid: string,
+  onData: (chats: ChatRecord[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'chats'),
+    where('participantIds', 'array-contains', uid),
+    limit(30)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<ChatRecord, 'id'>),
+      }));
+      list.sort((a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'chats');
+    }
+  );
+}
+
+export function subscribeChatMessages(
+  chatId: string,
+  onData: (messages: ChatMessageRecord[]) => void,
+  onError?: (error: unknown) => void
+): Unsubscribe {
+  const path = `chats/${chatId}/messages`;
+  const q = query(
+    collection(db, 'chats', chatId, 'messages'),
+    orderBy('createdAt', 'desc'),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        pending: d.metadata.hasPendingWrites,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<ChatMessageRecord, 'id' | 'pending'>),
+      }));
+      list.sort((a, b) => {
+        const am = getTimestampMs(a.createdAt) || Number.MAX_SAFE_INTEGER;
+        const bm = getTimestampMs(b.createdAt) || Number.MAX_SAFE_INTEGER;
+        return am - bm;
+      });
+      onData(list);
+    },
+    (error) => {
+      onError?.(error);
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeChatPreviewMessages(
+  chatId: string,
+  onData: (messages: ChatMessageRecord[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'chats', chatId, 'messages'),
+    orderBy('createdAt', 'desc'),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        pending: d.metadata.hasPendingWrites,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<ChatMessageRecord, 'id' | 'pending'>),
+      }));
+      onData(list);
+    },
+    () => {
+      // Non-fatal background unread count listener
+    }
+  );
+}
+
+export function subscribeChatReceipts(
+  chatId: string,
+  onData: (receipts: ChatReceiptRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'chats', chatId, 'receipts'), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map(
+        (d) => d.data({ serverTimestamps: 'estimate' }) as ChatReceiptRecord
+      );
+      onData(list);
+    },
+    () => {
+      // Non-fatal receipt listener
+    }
+  );
+}
+
+export async function upsertChatReceipt(
+  chatId: string,
+  uid: string,
+  markRead: boolean
+): Promise<void> {
+  const ref = doc(db, 'chats', chatId, 'receipts', uid);
+  const path = `chats/${chatId}/receipts/${uid}`;
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snap.exists()) {
+    const payload: Record<string, unknown> = {
+      uid,
+      deliveredAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (markRead) {
+      payload.readAt = serverTimestamp();
+    }
+    try {
+      await setDoc(ref, payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  } else {
+    const updates: Record<string, unknown> = {
+      deliveredAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (markRead) {
+      updates.readAt = serverTimestamp();
+    }
+    try {
+      await updateDoc(ref, updates);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+}
+
+export async function sendChatMessage(
+  chat: ChatRecord,
+  sender: PublicProfile,
+  text: string,
+  imageDataUrl?: string | null
+): Promise<string | null> {
+  const clean = text.trim().slice(0, CHAT_MESSAGE_MAX);
+  const cleanImage = (imageDataUrl ?? '').trim();
+  const hasImage = isValidMediaImageUrl(cleanImage);
+  if (!clean && !hasImage) return null;
+
+  const payload: Record<string, unknown> = {
+    chatId: chat.id,
+    senderUid: sender.uid,
+    senderUsername: sender.username,
+    text: clean,
+    createdAt: serverTimestamp(),
+  };
+  if (hasImage) {
+    payload.imageDataUrl = cleanImage;
+  }
+
+  const previewSummary = clean || (hasImage ? 'Photo' : '');
+  try {
+    const msgRef = await addDoc(collection(db, 'chats', chat.id, 'messages'), payload);
+    await updateDoc(doc(db, 'chats', chat.id), {
+      lastMessage: previewSummary.slice(0, REQUEST_MESSAGE_MAX),
+      updatedAt: serverTimestamp(),
+    });
+    const notifType = chat.isGroup ? 'group_message' : 'message';
+    const prefix = chat.isGroup ? `[${chat.title}] ` : '';
+    await Promise.allSettled(
+      chat.participantIds
+        .filter((id) => id !== sender.uid)
+        .map((recipientUid) =>
+          createNotification({
+            recipientUid,
+            actorUid: sender.uid,
+            actorUsername: sender.username,
+            type: notifType,
+            text: `${prefix}@${sender.username}: ${previewSummary.slice(0, 110)}`,
+          })
+        )
+    );
+    return msgRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `chats/${chat.id}/messages`);
+  }
+}
+
+export async function createNotification(input: {
+  recipientUid: string;
+  actorUid: string;
+  actorUsername: string;
+  type: 'follow' | 'request' | 'message' | 'group_message' | 'invite' | 'like' | 'comment';
+  text: string;
+}): Promise<void> {
+  if (input.recipientUid === input.actorUid) return;
+  try {
+    await addDoc(collection(db, 'notifications'), {
+      recipientUid: input.recipientUid,
+      actorUid: input.actorUid,
+      actorUsername: input.actorUsername,
+      type: input.type,
+      text: input.text.slice(0, 200),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'notifications');
+  }
+}
+
+export async function fetchMyNotifications(uid: string): Promise<NotificationRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data({ serverTimestamps: 'estimate' }) as Omit<NotificationRecord, 'id'>),
+    }));
+    return list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'notifications');
+  }
+}
+
+export function subscribeNotifications(
+  uid: string,
+  onData: (items: NotificationRecord[]) => void
+): Unsubscribe {
+  const path = 'notifications';
+  const q = query(collection(db, path), where('recipientUid', '==', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<NotificationRecord, 'id'>),
+      }));
+      list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function markNotificationRead(notificationId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'notifications', notificationId), {
+      read: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
+  }
+}
+
+export async function markAllNotificationsRead(items: NotificationRecord[]): Promise<void> {
+  const unread = items.filter((n) => !n.read);
+  await Promise.all(unread.map((n) => markNotificationRead(n.id)));
+}
+
+export async function deleteNotification(notificationId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'notifications', notificationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `notifications/${notificationId}`);
+  }
+}
+
+export async function fetchAnnouncements(): Promise<AnnouncementRecord[]> {
+  try {
+    const q = query(collection(db, 'announcements'), where('active', '==', true), limit(10));
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data({ serverTimestamps: 'estimate' }) as Omit<AnnouncementRecord, 'id'>),
+    }));
+    return list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'announcements');
+  }
+}
+
+export function subscribeAnnouncements(
+  onData: (items: AnnouncementRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'announcements'), where('active', '==', true), limit(10));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<AnnouncementRecord, 'id'>),
+      }));
+      list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'announcements');
+    }
+  );
+}
+
+export async function createAnnouncement(
+  authorUid: string,
+  title: string,
+  body: string
+): Promise<void> {
+  const cleanTitle = title.trim().slice(0, 80);
+  const cleanBody = body.trim().slice(0, 400);
+  if (cleanTitle.length < 2 || cleanBody.length < 2) return;
+  try {
+    await addDoc(collection(db, 'announcements'), {
+      title: cleanTitle,
+      body: cleanBody,
+      authorUid,
+      active: true,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'announcements');
+  }
+}
+
+export async function deleteAnnouncement(announcementId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'announcements', announcementId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `announcements/${announcementId}`);
+  }
+}
+
+export function subscribeRatings(
+  onData: (ratings: UserRatingRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'ratings'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data({ serverTimestamps: 'estimate' }) as Omit<UserRatingRecord, 'id'>),
+        }))
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'ratings');
+    }
+  );
+}
+
+export async function setUserRating(
+  raterUid: string,
+  targetUid: string,
+  score: number
+): Promise<void> {
+  const cleanScore = Math.max(1, Math.min(5, Math.round(score)));
+  const ratingId = `${raterUid}_${targetUid}`;
+  const path = `ratings/${ratingId}`;
+  const ref = doc(db, 'ratings', ratingId);
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snap.exists()) {
+    try {
+      await setDoc(ref, {
+        raterUid,
+        targetUid,
+        score: cleanScore,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  } else {
+    try {
+      await updateDoc(ref, {
+        score: cleanScore,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+}
+
+export function getPersonalInviteId(uid: string): string {
+  return `personal_${uid}`.slice(0, 128);
+}
+
+export async function ensurePersonalInvitation(
+  me: PublicProfile,
+  defaultMessage = ''
+): Promise<InvitationRecord> {
+  const inviteId = getPersonalInviteId(me.uid);
+  const path = `invitations/${inviteId}`;
+  const ref = doc(db, 'invitations', inviteId);
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (snap.exists()) {
+    const existing = {
+      id: snap.id,
+      ...(snap.data({ serverTimestamps: 'estimate' }) as Omit<InvitationRecord, 'id'>),
+    };
+    if (existing.status === 'active') {
+      return existing;
+    }
+    try {
+      await deleteDoc(ref);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  const cleanMsg = defaultMessage.trim().slice(0, INVITE_MESSAGE_MAX);
+  try {
+    await setDoc(ref, {
+      inviterUid: me.uid,
+      inviterName: me.name,
+      inviterUsername: me.username,
+      message: cleanMsg,
+      mode: 'multi',
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: inviteId,
+    inviterUid: me.uid,
+    inviterName: me.name,
+    inviterUsername: me.username,
+    message: cleanMsg,
+    mode: 'multi',
+    status: 'active',
+    createdAt: { seconds: Math.floor(Date.now() / 1000) },
+    updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+  };
+}
+
+export async function createFriendInvitation(
+  me: PublicProfile,
+  mode: 'multi' | 'single',
+  message: string
+): Promise<InvitationRecord> {
+  const rand = Math.random().toString(36).slice(2, 8);
+  const inviteId = `inv_${Date.now().toString(36)}_${rand}`;
+  const path = `invitations/${inviteId}`;
+  const cleanMsg = message.trim().slice(0, INVITE_MESSAGE_MAX);
+  try {
+    await setDoc(doc(db, 'invitations', inviteId), {
+      inviterUid: me.uid,
+      inviterName: me.name,
+      inviterUsername: me.username,
+      message: cleanMsg,
+      mode,
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: inviteId,
+    inviterUid: me.uid,
+    inviterName: me.name,
+    inviterUsername: me.username,
+    message: cleanMsg,
+    mode,
+    status: 'active',
+    createdAt: { seconds: Math.floor(Date.now() / 1000) },
+    updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+  };
+}
+
+export async function fetchMyInvitations(uid: string): Promise<InvitationRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'invitations'),
+      where('inviterUid', '==', uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data({ serverTimestamps: 'estimate' }) as Omit<InvitationRecord, 'id'>),
+    }));
+    return list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'invitations');
+  }
+}
+
+export function subscribeMyInvitations(
+  uid: string,
+  onData: (items: InvitationRecord[]) => void
+): Unsubscribe {
+  const path = 'invitations';
+  const q = query(collection(db, path), where('inviterUid', '==', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<InvitationRecord, 'id'>),
+      }));
+      list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function fetchInviteClaims(inviteId: string): Promise<InviteClaimRecord[]> {
+  const path = `invitations/${inviteId}/claims`;
+  try {
+    const q = query(collection(db, 'invitations', inviteId, 'claims'), limit(50));
+    const snap = await getDocs(q);
+    const list = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data({ serverTimestamps: 'estimate' }) as Omit<InviteClaimRecord, 'id'>),
+    }));
+    return list.sort((a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function revokeInvitation(inviteId: string): Promise<void> {
+  const path = `invitations/${inviteId}`;
+  try {
+    await updateDoc(doc(db, 'invitations', inviteId), {
+      status: 'revoked',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteInvitation(inviteId: string): Promise<void> {
+  const path = `invitations/${inviteId}`;
+  try {
+    await deleteDoc(doc(db, 'invitations', inviteId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchInvitationById(inviteId: string): Promise<{
+  invitation: InvitationRecord | null;
+  inviterProfile: PublicProfile | null;
+  alreadyClaimed: boolean;
+}> {
+  const cleanId = inviteId.trim();
+  if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(cleanId)) {
+    return { invitation: null, inviterProfile: null, alreadyClaimed: false };
+  }
+  const path = `invitations/${cleanId}`;
+  let snap;
+  try {
+    snap = await getDoc(doc(db, 'invitations', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+  if (!snap.exists()) {
+    return { invitation: null, inviterProfile: null, alreadyClaimed: false };
+  }
+  const invitation: InvitationRecord = {
+    id: snap.id,
+    ...(snap.data({ serverTimestamps: 'estimate' }) as Omit<InvitationRecord, 'id'>),
+  };
+
+  let inviterProfile: PublicProfile | null = null;
+  try {
+    const profSnap = await getDoc(doc(db, 'publicProfiles', invitation.inviterUid));
+    if (profSnap.exists()) {
+      inviterProfile = profSnap.data({ serverTimestamps: 'estimate' }) as PublicProfile;
+    }
+  } catch {
+    inviterProfile = null;
+  }
+
+  let alreadyClaimed = false;
+  const uid = auth.currentUser?.uid;
+  if (uid && uid !== invitation.inviterUid) {
+    try {
+      const claimSnap = await getDoc(
+        doc(db, 'invitations', cleanId, 'claims', uid)
+      );
+      alreadyClaimed = claimSnap.exists();
+    } catch {
+      alreadyClaimed = false;
+    }
+  }
+
+  return { invitation, inviterProfile, alreadyClaimed };
+}
+
+export async function acceptInvitation(
+  invitation: InvitationRecord,
+  me: PublicProfile
+): Promise<'accepted' | 'already_claimed' | 'unavailable'> {
+  if (me.uid === invitation.inviterUid) return 'unavailable';
+  if (invitation.status !== 'active') return 'unavailable';
+
+  const claimRef = doc(db, 'invitations', invitation.id, 'claims', me.uid);
+  let existingClaim;
+  try {
+    existingClaim = await getDoc(claimRef);
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.GET,
+      `invitations/${invitation.id}/claims/${me.uid}`
+    );
+  }
+  if (existingClaim.exists()) {
+    return 'already_claimed';
+  }
+
+  const batch = writeBatch(db);
+  batch.set(claimRef, {
+    inviteId: invitation.id,
+    inviterUid: invitation.inviterUid,
+    claimerUid: me.uid,
+    claimerName: me.name,
+    claimerUsername: me.username,
+    createdAt: serverTimestamp(),
+  });
+  if (invitation.mode === 'single') {
+    batch.update(doc(db, 'invitations', invitation.id), {
+      status: 'claimed',
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `invitations/${invitation.id}/claims/${me.uid}`
+    );
+  }
+
+  const followId = `${me.uid}_${invitation.inviterUid}`;
+  const followRef = doc(db, 'follows', followId);
+  try {
+    const fSnap = await getDoc(followRef);
+    if (!fSnap.exists()) {
+      await setDoc(followRef, {
+        followerUid: me.uid,
+        targetUid: invitation.inviterUid,
+        targetUsername: invitation.inviterUsername,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-fatal if already following or restricted
+  }
+
+  await createNotification({
+    recipientUid: invitation.inviterUid,
+    actorUid: me.uid,
+    actorUsername: me.username,
+    type: 'invite',
+    text: `@${me.username} accepted your friend invite`,
+  }).catch(() => undefined);
+
+  return 'accepted';
+}
+
+export async function fetchPostEngagement(postId: string): Promise<{
+  likes: PostLikeRecord[];
+  commentsCount: number;
+}> {
+  const [likesSnap, commentsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'posts', postId, 'likes'), limit(100))),
+    getDocs(query(collection(db, 'posts', postId, 'comments'), limit(50))),
+  ]);
+  const likes = likesSnap.docs.map(
+    (d) => d.data({ serverTimestamps: 'estimate' }) as PostLikeRecord
+  );
+  return {
+    likes,
+    commentsCount: commentsSnap.size,
+  };
+}
+
+export async function togglePostLike(
+  post: PostRecord,
+  actor: PublicProfile,
+  currentlyLiked: boolean
+): Promise<boolean> {
+  const likeRef = doc(db, 'posts', post.id, 'likes', actor.uid);
+  const path = `posts/${post.id}/likes/${actor.uid}`;
+  if (currentlyLiked) {
+    try {
+      await deleteDoc(likeRef);
+      return false;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  } else {
+    try {
+      await setDoc(likeRef, {
+        postId: post.id,
+        uid: actor.uid,
+        username: actor.username,
+        createdAt: serverTimestamp(),
+      });
+      await createNotification({
+        recipientUid: post.authorUid,
+        actorUid: actor.uid,
+        actorUsername: actor.username,
+        type: 'like',
+        text: `@${actor.username} liked your Timeline post`,
+      }).catch(() => undefined);
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+}
+
+export function subscribePostComments(
+  postId: string,
+  onData: (comments: PostCommentRecord[]) => void,
+  onError?: (error: unknown) => void
+): Unsubscribe {
+  const path = `posts/${postId}/comments`;
+  const q = query(collection(db, 'posts', postId, 'comments'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<PostCommentRecord, 'id'>),
+      }));
+      list.sort((a, b) => getTimestampMs(a.createdAt) - getTimestampMs(b.createdAt));
+      onData(list);
+    },
+    (error) => {
+      onError?.(error);
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function addPostComment(
+  post: PostRecord,
+  actor: PublicProfile,
+  text: string
+): Promise<void> {
+  const clean = text.trim().slice(0, COMMENT_MAX);
+  if (!clean) return;
+  const path = `posts/${post.id}/comments`;
+  try {
+    await addDoc(collection(db, 'posts', post.id, 'comments'), {
+      postId: post.id,
+      authorUid: actor.uid,
+      authorName: actor.name,
+      authorUsername: actor.username,
+      text: clean,
+      createdAt: serverTimestamp(),
+    });
+    await createNotification({
+      recipientUid: post.authorUid,
+      actorUid: actor.uid,
+      actorUsername: actor.username,
+      type: 'comment',
+      text: `@${actor.username} commented: "${clean.slice(0, 90)}"`,
+    }).catch(() => undefined);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deletePostComment(postId: string, commentId: string): Promise<void> {
+  const path = `posts/${postId}/comments/${commentId}`;
+  try {
+    await deleteDoc(doc(db, 'posts', postId, 'comments', commentId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribePublicMeetups(
+  onData: (items: MeetupRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'meetups'), where('visibility', '==', 'public'), limit(25));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<MeetupRecord, 'id'>),
+      }));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'meetups');
+    }
+  );
+}
+
+export function subscribeMyMeetups(
+  uid: string,
+  onData: (items: MeetupRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'meetups'), where('hostUid', '==', uid), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<MeetupRecord, 'id'>),
+      }));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'meetups');
+    }
+  );
+}
+
+export async function createMeetup(
+  host: PublicProfile,
+  input: {
+    title: string;
+    description: string;
+    startsAtIso: string;
+    locationName: string;
+    locationAddress: string;
+    lat: number;
+    lng: number;
+    meetUri?: string;
+    visibility?: 'public' | 'followers';
+  }
+): Promise<string> {
+  const title = input.title.trim().slice(0, MEETUP_TITLE_MAX);
+  const description = input.description.trim().slice(0, MEETUP_DESC_MAX);
+  const startsAtIso = input.startsAtIso.trim().slice(0, MEETUP_TIME_MAX);
+  const locationName = input.locationName.trim().slice(0, MEETUP_LOC_NAME_MAX);
+  const locationAddress = input.locationAddress.trim().slice(0, MEETUP_LOC_ADDR_MAX);
+  if (title.length < 2 || startsAtIso.length < 10 || !locationName) {
+    throw new Error('Meetup requires a title, date/time, and pinned venue');
+  }
+  const lat = Number(input.lat);
+  const lng = Number(input.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    throw new Error('Invalid map coordinates');
+  }
+
+  const ref = doc(collection(db, 'meetups'));
+  const payload: Record<string, unknown> = {
+    hostUid: host.uid,
+    hostName: host.name,
+    hostUsername: host.username,
+    title,
+    description,
+    startsAtIso,
+    locationName,
+    locationAddress,
+    lat,
+    lng,
+    visibility: input.visibility === 'followers' ? 'followers' : 'public',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const cleanMeetUri = (input.meetUri ?? '').trim().slice(0, MEETUP_URL_MAX);
+  if (cleanMeetUri && MEETUP_URL_REGEX.test(cleanMeetUri)) {
+    payload.meetUri = cleanMeetUri;
+  }
+
+  try {
+    await setDoc(ref, payload);
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `meetups/${ref.id}`);
+  }
+}
+
+export async function updateMeetupMeetUri(
+  meetupId: string,
+  meetUri: string
+): Promise<void> {
+  const clean = meetUri.trim().slice(0, MEETUP_URL_MAX);
+  if (!clean || !MEETUP_URL_REGEX.test(clean)) {
+    throw new Error('Invalid Google Meet URL');
+  }
+  const path = `meetups/${meetupId}`;
+  try {
+    await updateDoc(doc(db, 'meetups', meetupId), {
+      meetUri: clean,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMeetup(meetupId: string): Promise<void> {
+  const path = `meetups/${meetupId}`;
+  try {
+    await deleteDoc(doc(db, 'meetups', meetupId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchMeetupRsvps(meetupId: string): Promise<MeetupRsvpRecord[]> {
+  const path = `meetups/${meetupId}/rsvps`;
+  try {
+    const snap = await getDocs(query(collection(db, 'meetups', meetupId, 'rsvps'), limit(100)));
+    return snap.docs.map(
+      (d) => d.data({ serverTimestamps: 'estimate' }) as MeetupRsvpRecord
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function upsertMeetupRsvp(
+  meetupId: string,
+  actor: PublicProfile,
+  status: 'going' | 'interested'
+): Promise<void> {
+  const ref = doc(db, 'meetups', meetupId, 'rsvps', actor.uid);
+  const path = `meetups/${meetupId}/rsvps/${actor.uid}`;
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (!snap.exists()) {
+    try {
+      await setDoc(ref, {
+        meetupId,
+        uid: actor.uid,
+        name: actor.name,
+        username: actor.username,
+        status,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  } else {
+    try {
+      await updateDoc(ref, {
+        status,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+}
+
+export async function removeMeetupRsvp(meetupId: string, uid: string): Promise<void> {
+  const path = `meetups/${meetupId}/rsvps/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'meetups', meetupId, 'rsvps', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

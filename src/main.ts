@@ -1,0 +1,6213 @@
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import type { Unsubscribe } from 'firebase/firestore';
+import { auth } from './firebase';
+import {
+  getSavedLanguageSetting,
+  LANGUAGE_LABELS,
+  resolveLanguage,
+  setLanguageSetting,
+  t,
+  type LangCode,
+} from './i18n';
+import {
+  backupConsentedUsersToAdminDrive,
+  backupToGoogleDrive,
+  connectGoogleDrive,
+  disconnectGoogleDrive,
+  getGoogleDriveStatus,
+  updateAdminBackupConsent,
+  verifyAdminDriveDestination,
+  type BackupSnapshotInput,
+  type GoogleDriveStatus,
+} from './gdrive';
+import {
+  installMapsQuotaDefense,
+  mountInteractiveMap,
+  resetMapsStateOnUnmount,
+  type SelectedMapPlace,
+} from './maps';
+import { renderMapsExplorer } from './mapsUi';
+import {
+  clearWorkspaceAccessToken,
+  connectWorkspaceWithGoogle,
+  createCalendarEvent,
+  createContact,
+  createMeetSpace,
+  createTask,
+  initWorkspaceAuth,
+  isWorkspaceConnected,
+  listDriveFiles,
+  listTaskLists,
+  renderOfficialGoogleSignInMarkup,
+  type WorkspaceDriveFile,
+} from './workspace';
+import {
+  renderWorkspaceHub,
+  setActiveWorkspaceTab,
+  type WorkspaceServiceTab,
+} from './workspaceUi';
+import {
+  getPwaInstallState,
+  initPwaSupport,
+  onPwaStateChange,
+  triggerNativePwaInstall,
+} from './pwa';
+import {
+  acceptInvitation,
+  addPostComment,
+  blockUser,
+  cancelChatRequest,
+  completePendingGoogleRedirect,
+  createAnnouncement,
+  createFriendInvitation,
+  createGroupChat,
+  createMeetup,
+  createPost,
+  deleteAnnouncement,
+  deleteInvitation,
+  deleteMeetup,
+  deleteNotification,
+  deletePost,
+  deletePostComment,
+  ensurePersonalInvitation,
+  ensureUserProfiles,
+  fetchAnnouncements,
+  fetchFollowerFeedPosts,
+  fetchInvitationById,
+  fetchInviteClaims,
+  fetchMeetupRsvps,
+  fetchMyAvatar,
+  fetchMyBlocks,
+  fetchMyChats,
+  fetchMyFollowers,
+  fetchMyFollowing,
+  fetchMyInvitations,
+  fetchPostEngagement,
+  fetchPublicProfiles,
+  fetchRequests,
+  getPersonalInviteId,
+  getTimestampMs,
+  isUsernameTaken,
+  markAllNotificationsRead,
+  markNotificationRead,
+  removeMeetupRsvp,
+  removeProfilePhoto,
+  respondToChatRequest,
+  revokeInvitation,
+  sendChatMessage,
+  sendChatRequest,
+  setGoogleProfilePhoto,
+  setUserRating,
+  signInWithGoogle,
+  signOutUser,
+  startOrOpenDirectChat,
+  subscribeAnnouncements,
+  subscribeChatMessages,
+  subscribeChatPreviewMessages,
+  subscribeChatReceipts,
+  subscribeFollowing,
+  subscribeMyBlocks,
+  subscribeMyChats,
+  subscribeMyFollowers,
+  subscribeMyInvitations,
+  subscribeMyMeetups,
+  subscribeMyPosts,
+  subscribeNotifications,
+  subscribePostComments,
+  subscribePublicAvatars,
+  subscribePublicMeetups,
+  subscribePublicPosts,
+  subscribePublicProfiles,
+  subscribeRatings,
+  subscribeRequests,
+  toggleFollowUser,
+  togglePostLike,
+  touchMyPresence,
+  unblockUser,
+  updateMeetupMeetUri,
+  updateMyProfiles,
+  updateNotificationSettings,
+  updatePost,
+  uploadProfilePhoto,
+  upsertChatReceipt,
+  upsertMeetupRsvp,
+  type AnnouncementRecord,
+  type BlockRecord,
+  type ChatMessageRecord,
+  type ChatReceiptRecord,
+  type ChatRecord,
+  type ChatRequestRecord,
+  type FollowRecord,
+  type InvitationRecord,
+  type InviteClaimRecord,
+  type MeetupRecord,
+  type MeetupRsvpRecord,
+  type NotificationRecord,
+  type NotificationSettingsRecord,
+  type PostCommentRecord,
+  type PostRecord,
+  type PrivateUserProfile,
+  type PublicProfile,
+  type UserRatingRecord,
+} from './services';
+import {
+  AVATAR_DATA_URL_MAX,
+  BIO_MAX,
+  CHAT_MESSAGE_MAX,
+  COMMENT_MAX,
+  escapeHtml,
+  formatBytesHuman,
+  formatVideoDuration,
+  INVITE_MESSAGE_MAX,
+  isValidDisplayPhotoUrl,
+  isValidMediaImageUrl,
+  isValidVideoStreamUrl,
+  MEDIA_IMAGE_DATA_URL_MAX,
+  MEETUP_DESC_MAX,
+  MEETUP_TITLE_MAX,
+  MEETUP_URL_REGEX,
+  NAME_MAX,
+  POST_MAX,
+  REQUEST_MESSAGE_MAX,
+  USERNAME_MAX,
+  validateBio,
+  validateName,
+  validatePhotoUrl,
+  validateUsername,
+} from './validation';
+import {
+  deleteServerVideoById,
+  downloadVideoRouterZip,
+  extractServerVideoId,
+  resolveVideoStreamUrl,
+  uploadVideoChunked,
+  validateAndProbeVideo,
+  type ProbedVideoInfo,
+} from './videoUpload';
+
+const CATEGORIES = [
+  'Following Activity',
+  'Language Learning',
+  'Exam Preparation',
+  'Music Production and DJs',
+  'Personal Branding',
+  'Astrology and Tarot Reading',
+  'Real Estate',
+  'Fashion',
+  'Career Coaching and Jobs',
+  'Personal Finance',
+  'UX/UI and Design',
+  'Mental Health and Wellbeing',
+  'Content Creation',
+  'Spirituality and Religion',
+  'Tech',
+  'Therapy',
+  'Digital Marketing',
+];
+
+type TabName = 'Search' | 'Timeline' | 'Chat' | 'Wallet' | 'Requests' | 'Account' | '';
+
+let authReady = false;
+let currentUser: User | null = null;
+let privateProfile: PrivateUserProfile | null = null;
+let publicProfile: PublicProfile | null = null;
+let notifSettings: NotificationSettingsRecord | null = null;
+let publicProfiles: PublicProfile[] = [];
+let avatarsMap = new Map<string, string>();
+let myPrivateAvatarUrl = '';
+let followingList: FollowRecord[] = [];
+let followersList: FollowRecord[] = [];
+let blocksList: BlockRecord[] = [];
+let postsList: PostRecord[] = [];
+let publicPostsCache: PostRecord[] = [];
+let myPostsCache: PostRecord[] = [];
+let followerPostsCache: PostRecord[] = [];
+let meetupsList: MeetupRecord[] = [];
+let publicMeetupsCache: MeetupRecord[] = [];
+let myMeetupsCache: MeetupRecord[] = [];
+let postEngagementMap = new Map<string, { likeUids: string[]; commentsCount: number }>();
+let postEngagementRequested = new Set<string>();
+let meetupRsvpsMap = new Map<string, MeetupRsvpRecord[]>();
+let meetupRsvpsRequested = new Set<string>();
+let incomingRequestsList: ChatRequestRecord[] = [];
+let outgoingRequestsList: ChatRequestRecord[] = [];
+let chatsList: ChatRecord[] = [];
+let chatMessagesMap = new Map<string, ChatMessageRecord[]>();
+let chatReceiptsMap = new Map<string, ChatReceiptRecord[]>();
+let loadedReceiptsChats = new Set<string>();
+let receiptSyncState = new Map<string, { deliveredMs: number; readMs: number }>();
+let chatSummaryUnsubs = new Map<string, Unsubscribe>();
+let chatReceiptUnsubs = new Map<string, Unsubscribe>();
+let chatSeenSecMap: Record<string, number> = {};
+let timelineSeenSec = 0;
+let timelineVisitPrevSec = 0;
+let reqsSeenSec = 0;
+let reqsVisitPrevSec = 0;
+let notificationsList: NotificationRecord[] = [];
+let announcementsList: AnnouncementRecord[] = [];
+let ratingsList: UserRatingRecord[] = [];
+let invitationsList: InvitationRecord[] = [];
+
+type AccountSubtab = 'Profile' | 'Settings' | 'Blocked' | 'GoogleDrive' | 'Workspace' | 'Maps';
+
+function resolveInitialPanelSubtab(): AccountSubtab | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const panel = (params.get('panel') || '').toLowerCase();
+    if (panel === 'gdrive' || window.location.hash === '#gdrive') {
+      params.delete('panel');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
+      window.history.replaceState({}, '', cleanUrl);
+      return 'GoogleDrive';
+    }
+    if (panel === 'workspace' || window.location.hash === '#workspace') {
+      params.delete('panel');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
+      window.history.replaceState({}, '', cleanUrl);
+      return 'Workspace';
+    }
+    if (panel === 'maps' || window.location.hash === '#maps') {
+      params.delete('panel');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
+      window.history.replaceState({}, '', cleanUrl);
+      return 'Maps';
+    }
+  } catch {
+    // Ignore URL restrictions
+  }
+  return null;
+}
+
+const initialPanelSubtab = resolveInitialPanelSubtab();
+let activeTab: TabName = initialPanelSubtab ? 'Account' : 'Search';
+let activeSearchFilterMode: '' | 'following' | 'all' | 'category' = '';
+let activeCategoryFilter = '';
+let activeAccountSubtab: AccountSubtab = initialPanelSubtab ?? 'Profile';
+let activeWalletSubtab: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw' = 'Transactions';
+let activeRequestSubtab: 'All' | 'Incoming' | 'Outgoing' = 'All';
+let activeFeedFilter: 'all' | 'public' | 'followers' | 'mine' | 'meetups' = 'all';
+let activeChat: ChatRecord | null = null;
+let chatMessagesUnsub: Unsubscribe | null = null;
+let refreshActiveChatTick: (() => void) | null = null;
+let notificationsUnsub: Unsubscribe | null = null;
+let publicProfilesUnsub: Unsubscribe | null = null;
+let avatarsUnsub: Unsubscribe | null = null;
+let followingUnsub: Unsubscribe | null = null;
+let followersUnsub: Unsubscribe | null = null;
+let blocksUnsub: Unsubscribe | null = null;
+let ratingsUnsub: Unsubscribe | null = null;
+let publicPostsUnsub: Unsubscribe | null = null;
+let myPostsUnsub: Unsubscribe | null = null;
+let publicMeetupsUnsub: Unsubscribe | null = null;
+let myMeetupsUnsub: Unsubscribe | null = null;
+let activeCommentsUnsub: Unsubscribe | null = null;
+let incomingReqUnsub: Unsubscribe | null = null;
+let outgoingReqUnsub: Unsubscribe | null = null;
+let chatsUnsub: Unsubscribe | null = null;
+let announcementsUnsub: Unsubscribe | null = null;
+let invitationsUnsub: Unsubscribe | null = null;
+let autoReloadTimer: number | undefined;
+let autoReloadTickCount = 0;
+let pointerDownActive = false;
+let lastPointerUpMs = 0;
+let lastPresenceTouchMs = 0;
+let seenNotifIds = new Set<string>();
+let skippedLoginOnce = false;
+let onboardingCategoryDismissed = false;
+let pendingInviteId: string | null = readPendingInviteFromUrlOrStorage();
+let toastTimer: number | undefined;
+
+const PENDING_INVITE_STORAGE_KEY = 'bitacorner_pending_invite';
+
+function readPendingInviteFromUrlOrStorage(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = (params.get('invite') ?? '').trim();
+    if (/^[a-zA-Z0-9_\-]{1,128}$/.test(fromUrl)) {
+      window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, fromUrl);
+      params.delete('invite');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      return fromUrl;
+    }
+    const stored = (window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY) ?? '').trim();
+    return /^[a-zA-Z0-9_\-]{1,128}$/.test(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingInvite(): void {
+  pendingInviteId = null;
+  try {
+    window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+}
+
+const contentEl = document.getElementById('content') as HTMLElement;
+const topbarEl = document.getElementById('topbar') as HTMLElement;
+const searchWrapEl = document.getElementById('searchwrap') as HTMLElement;
+const searchInputEl = document.getElementById('search') as HTMLInputElement;
+const overlayEl = document.getElementById('overlay') as HTMLElement;
+const modalBodyEl = document.getElementById('modal-body') as HTMLElement;
+const loginScreenEl = document.getElementById('login-screen') as HTMLElement;
+const toastEl = document.getElementById('toast') as HTMLElement;
+
+function toast(text: string): void {
+  toastEl.textContent = text;
+  toastEl.classList.add('on');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), 2400);
+}
+
+function openModal(html: string): void {
+  modalBodyEl.innerHTML = html;
+  overlayEl.classList.add('show');
+}
+
+function closeModal(): void {
+  if (document.getElementById('cat-picker-list')) {
+    onboardingCategoryDismissed = true;
+  }
+  if (document.getElementById('chat-modal-map') || document.getElementById('meetup-modal-map')) {
+    resetMapsStateOnUnmount();
+  }
+  if (activeCommentsUnsub) {
+    activeCommentsUnsub();
+    activeCommentsUnsub = null;
+  }
+  overlayEl.classList.remove('show');
+}
+
+function ensureWorkspaceConnected(
+  purposeCopy: string,
+  onConnected: () => void | Promise<void>
+): void {
+  if (!currentUser) {
+    requireSignedInModal('connect Google Workspace');
+    return;
+  }
+  if (isWorkspaceConnected()) {
+    void Promise.resolve(onConnected()).catch((err) =>
+      toast(err instanceof Error ? err.message : 'Workspace request failed')
+    );
+    return;
+  }
+  openModal(`
+    <h2>Connect Google Workspace</h2>
+    <p>${escapeHtml(purposeCopy)}</p>
+    <div style="display:flex;justify-content:center;margin:16px 0 8px">
+      ${renderOfficialGoogleSignInMarkup('modal-ws-signin-btn')}
+    </div>
+    <small>Your Google Workspace access token is kept strictly in memory for this session.</small>
+  `);
+  document.getElementById('modal-ws-signin-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('modal-ws-signin-btn') as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      await connectWorkspaceWithGoogle();
+      closeModal();
+      await onConnected();
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      toast(err instanceof Error ? err.message : 'Unable to connect Google Workspace.');
+    }
+  });
+}
+
+function initials(name?: string | null): string {
+  const parts = (name ?? '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '';
+  return (parts[0][0] + (parts[1]?.[0] ?? '')).toUpperCase();
+}
+
+function getMemberPhotoUrl(
+  uid?: string | null,
+  profilePhotoUrl?: string | null
+): string {
+  if (uid) {
+    const fromMap = avatarsMap.get(uid);
+    if (fromMap) return fromMap;
+    if (uid === currentUser?.uid && myPrivateAvatarUrl) return myPrivateAvatarUrl;
+  }
+  return (profilePhotoUrl ?? '').trim();
+}
+
+function avatarHtml(name?: string | null, photoUrl?: string | null): string {
+  const init = initials(name);
+  const cleanPhoto = (photoUrl ?? '').trim();
+  const hasPhoto = isValidDisplayPhotoUrl(cleanPhoto);
+  if (hasPhoto) {
+    const fallback = init
+      ? `<span style="display:none;place-items:center;width:100%;height:100%">${escapeHtml(init)}</span>`
+      : '<div class="silhouette" style="display:none"></div>';
+    return `<img class="avatar-img" src="${escapeHtml(cleanPhoto)}" alt="${escapeHtml(name || 'Member')}" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='grid'">${fallback}`;
+  }
+  if (!init) return '<div class="silhouette"></div>';
+  return `<span>${escapeHtml(init)}</span>`;
+}
+
+function formatTime(ts?: { seconds?: number }): string {
+  if (!ts?.seconds) return 'just now';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts.seconds);
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return new Date(ts.seconds * 1000).toLocaleDateString();
+}
+
+function applyLocalizedStaticChrome(): void {
+  const tabKeyMap: Record<string, string> = {
+    Search: 'tabSearch',
+    Timeline: 'tabTimeline',
+    Chat: 'tabChat',
+    Wallet: 'tabWallet',
+    Requests: 'tabRequests',
+    Account: 'tabAccount',
+  };
+  document.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) => {
+    const key = tabKeyMap[btn.dataset.tab ?? ''];
+    const labelSpan = btn.querySelector('span:last-child');
+    if (key && labelSpan) labelSpan.textContent = t(key);
+  });
+
+  const taglineEl = loginScreenEl.querySelector('.login-tagline');
+  if (taglineEl) {
+    taglineEl.textContent = pendingInviteId ? t('signInToAcceptInvite') : t('tagline');
+  }
+  const loginBtn = document.getElementById('login-google-btn');
+  if (loginBtn) {
+    loginBtn.innerHTML = `<span class="google-g">G</span>${escapeHtml(t('signInGoogle'))}`;
+  }
+  const skipBtn = document.getElementById('login-skip-btn');
+  if (skipBtn) skipBtn.textContent = t('previewGuest');
+}
+
+function cleanupChatSubscription(): void {
+  if (chatMessagesUnsub) {
+    chatMessagesUnsub();
+    chatMessagesUnsub = null;
+  }
+  refreshActiveChatTick = null;
+}
+
+function cleanupNotificationsSubscription(): void {
+  if (notificationsUnsub) {
+    notificationsUnsub();
+    notificationsUnsub = null;
+  }
+  seenNotifIds.clear();
+}
+
+function cleanupPublicProfilesSubscription(): void {
+  if (publicProfilesUnsub) {
+    publicProfilesUnsub();
+    publicProfilesUnsub = null;
+  }
+}
+
+function cleanupLiveDataSubscriptions(): void {
+  cleanupNotificationsSubscription();
+  cleanupPublicProfilesSubscription();
+  if (avatarsUnsub) {
+    avatarsUnsub();
+    avatarsUnsub = null;
+  }
+  if (followingUnsub) {
+    followingUnsub();
+    followingUnsub = null;
+  }
+  if (followersUnsub) {
+    followersUnsub();
+    followersUnsub = null;
+  }
+  if (blocksUnsub) {
+    blocksUnsub();
+    blocksUnsub = null;
+  }
+  if (ratingsUnsub) {
+    ratingsUnsub();
+    ratingsUnsub = null;
+  }
+  if (publicPostsUnsub) {
+    publicPostsUnsub();
+    publicPostsUnsub = null;
+  }
+  if (myPostsUnsub) {
+    myPostsUnsub();
+    myPostsUnsub = null;
+  }
+  if (publicMeetupsUnsub) {
+    publicMeetupsUnsub();
+    publicMeetupsUnsub = null;
+  }
+  if (myMeetupsUnsub) {
+    myMeetupsUnsub();
+    myMeetupsUnsub = null;
+  }
+  if (activeCommentsUnsub) {
+    activeCommentsUnsub();
+    activeCommentsUnsub = null;
+  }
+  if (incomingReqUnsub) {
+    incomingReqUnsub();
+    incomingReqUnsub = null;
+  }
+  if (outgoingReqUnsub) {
+    outgoingReqUnsub();
+    outgoingReqUnsub = null;
+  }
+  if (chatsUnsub) {
+    chatsUnsub();
+    chatsUnsub = null;
+  }
+  if (announcementsUnsub) {
+    announcementsUnsub();
+    announcementsUnsub = null;
+  }
+  if (invitationsUnsub) {
+    invitationsUnsub();
+    invitationsUnsub = null;
+  }
+  chatSummaryUnsubs.forEach((unsub) => unsub());
+  chatSummaryUnsubs.clear();
+  chatReceiptUnsubs.forEach((unsub) => unsub());
+  chatReceiptUnsubs.clear();
+  chatMessagesMap.clear();
+  chatReceiptsMap.clear();
+  loadedReceiptsChats.clear();
+  receiptSyncState.clear();
+  postEngagementMap.clear();
+  postEngagementRequested.clear();
+  meetupRsvpsMap.clear();
+  meetupRsvpsRequested.clear();
+}
+
+function loadChatSeenMap(uid: string): void {
+  try {
+    const raw = window.localStorage.getItem(`bitacorner_chat_seen_${uid}`);
+    chatSeenSecMap = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+  } catch {
+    chatSeenSecMap = {};
+  }
+  try {
+    timelineSeenSec = Number(window.localStorage.getItem(`bitacorner_timeline_seen_${uid}`) || '0') || 0;
+    reqsSeenSec = Number(window.localStorage.getItem(`bitacorner_reqs_seen_${uid}`) || '0') || 0;
+  } catch {
+    timelineSeenSec = 0;
+    reqsSeenSec = 0;
+  }
+  timelineVisitPrevSec = timelineSeenSec;
+  reqsVisitPrevSec = reqsSeenSec;
+}
+
+function saveChatSeenMap(uid: string): void {
+  try {
+    window.localStorage.setItem(`bitacorner_chat_seen_${uid}`, JSON.stringify(chatSeenSecMap));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+function getUnseenTimelineCount(): number {
+  if (!currentUser || activeTab === 'Timeline') return 0;
+  return postsList.filter(
+    (p) =>
+      !isBlockedUid(p.authorUid) &&
+      p.authorUid !== currentUser?.uid &&
+      (p.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER) > timelineSeenSec
+  ).length;
+}
+
+function markTimelineSeen(): void {
+  if (!currentUser) return;
+  const latestSec = postsList.reduce(
+    (max, p) => Math.max(max, p.createdAt?.seconds ?? 0),
+    0
+  );
+  const nowSec = Math.floor(Date.now() / 1000);
+  timelineSeenSec = Math.max(timelineSeenSec, latestSec, nowSec);
+  try {
+    window.localStorage.setItem(`bitacorner_timeline_seen_${currentUser.uid}`, String(timelineSeenSec));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+  syncTabBadges();
+}
+
+function getUnseenRequestsBadgeCount(): number {
+  if (!currentUser) return 0;
+  const pendingIncoming = incomingRequestsList.filter(
+    (r) => r.status === 'pending' && !isBlockedUid(r.senderUid)
+  ).length;
+  const unseenOutgoingUpdates =
+    activeTab === 'Requests'
+      ? 0
+      : outgoingRequestsList.filter(
+          (r) =>
+            r.status !== 'pending' &&
+            !isBlockedUid(r.recipientUid) &&
+            (r.updatedAt?.seconds ?? r.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER) > reqsSeenSec
+        ).length;
+  const unreadRequestNotifs =
+    activeTab === 'Requests'
+      ? 0
+      : notificationsList.filter((n) => !n.read && n.type === 'request').length;
+  return Math.max(pendingIncoming + unseenOutgoingUpdates, unreadRequestNotifs);
+}
+
+function markRequestsSeen(): void {
+  if (!currentUser) return;
+  const latestSec = [...incomingRequestsList, ...outgoingRequestsList].reduce(
+    (max, r) => Math.max(max, r.updatedAt?.seconds ?? r.createdAt?.seconds ?? 0),
+    0
+  );
+  const nowSec = Math.floor(Date.now() / 1000);
+  reqsSeenSec = Math.max(reqsSeenSec, latestSec, nowSec);
+  try {
+    window.localStorage.setItem(`bitacorner_reqs_seen_${currentUser.uid}`, String(reqsSeenSec));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+
+  const matching = notificationsList.filter((n) => !n.read && n.type === 'request');
+  if (matching.length) {
+    matching.forEach((n) => {
+      n.read = true;
+      void markNotificationRead(n.id);
+    });
+    if (activeTab !== '') renderTopbar();
+  }
+  syncTabBadges();
+}
+
+function doesNotifMatchChat(n: NotificationRecord, chat: ChatRecord): boolean {
+  if (n.type === 'group_message') {
+    const m = n.text.match(/^\[([^\]]+)\]/);
+    return m ? m[1] === chat.title : chat.participantIds.includes(n.actorUid);
+  }
+  if (n.type === 'message') {
+    return !chat.isGroup && chat.participantIds.includes(n.actorUid);
+  }
+  return false;
+}
+
+type MsgTickStatus = 'sending' | 'sent' | 'delivered' | 'read';
+
+const SINGLE_TICK_SVG =
+  '<svg viewBox="0 0 18 14" aria-hidden="true" focusable="false"><path d="M2 7.5 6.2 11.5 15.5 2.5"/></svg>';
+const DOUBLE_TICK_SVG =
+  '<svg viewBox="0 0 22 14" aria-hidden="true" focusable="false"><path d="M1.5 7.5 5.5 11.5 14 2.5"/><path d="M7.5 7.5 11.5 11.5 20 2.5"/></svg>';
+
+function normalizeSeenMs(val: number | undefined): number {
+  if (!val || val <= 0) return 0;
+  return val < 1e12 ? val * 1000 : val;
+}
+
+function getMessageDeliveryStatus(msg: ChatMessageRecord, chatId: string): MsgTickStatus {
+  if (msg.id.startsWith('pending-') || msg.pending) return 'sending';
+  const msgMs = getTimestampMs(msg.createdAt);
+  if (!msgMs) return 'sent';
+  const receipts = (chatReceiptsMap.get(chatId) ?? []).filter(
+    (r) => r.uid !== currentUser?.uid
+  );
+  if (!receipts.length) return 'sent';
+  if (receipts.some((r) => getTimestampMs(r.readAt) >= msgMs)) return 'read';
+  if (
+    receipts.some(
+      (r) => Math.max(getTimestampMs(r.deliveredAt), getTimestampMs(r.readAt)) >= msgMs
+    )
+  ) {
+    return 'delivered';
+  }
+  return 'sent';
+}
+
+function renderBubbleTickHtml(status: MsgTickStatus): string {
+  if (status === 'sending') {
+    return `<span class="msg-status sent" title="Sending">${SINGLE_TICK_SVG}</span>`;
+  }
+  if (status === 'sent') {
+    return `<span class="msg-status sent" title="Sent">${SINGLE_TICK_SVG}<span>Sent</span></span>`;
+  }
+  if (status === 'delivered') {
+    return `<span class="msg-status delivered" title="Delivered">${DOUBLE_TICK_SVG}<span>Delivered</span></span>`;
+  }
+  return `<span class="msg-status read" title="Seen">${DOUBLE_TICK_SVG}<span>Seen</span></span>`;
+}
+
+function renderPreviewTickHtml(status: MsgTickStatus): string {
+  if (status === 'sending' || status === 'sent') {
+    return `<span class="chat-preview-tick sent" title="Sent">${SINGLE_TICK_SVG}</span>`;
+  }
+  if (status === 'delivered') {
+    return `<span class="chat-preview-tick delivered" title="Delivered">${DOUBLE_TICK_SVG}</span>`;
+  }
+  return `<span class="chat-preview-tick read" title="Seen">${DOUBLE_TICK_SVG}</span>`;
+}
+
+function syncMyChatReceipt(
+  chatId: string,
+  msgs: ChatMessageRecord[],
+  wantRead: boolean
+): void {
+  if (!currentUser || !loadedReceiptsChats.has(chatId)) return;
+  const uid = currentUser.uid;
+  const incomingSettled = msgs.filter(
+    (m) => m.senderUid !== uid && !m.id.startsWith('pending-') && !m.pending
+  );
+  if (!incomingSettled.length) return;
+  const latestIncomingMs = incomingSettled.reduce(
+    (max, m) => Math.max(max, getTimestampMs(m.createdAt)),
+    0
+  );
+  if (!latestIncomingMs) return;
+
+  const myReceipt = (chatReceiptsMap.get(chatId) ?? []).find((r) => r.uid === uid);
+  const serverDeliveredMs = Math.max(
+    getTimestampMs(myReceipt?.deliveredAt),
+    getTimestampMs(myReceipt?.readAt)
+  );
+  const serverReadMs = getTimestampMs(myReceipt?.readAt);
+
+  const local = receiptSyncState.get(chatId) ?? { deliveredMs: 0, readMs: 0 };
+  const knownDeliveredMs = Math.max(serverDeliveredMs, local.deliveredMs);
+  const knownReadMs = Math.max(serverReadMs, local.readMs);
+
+  if (wantRead) {
+    if (latestIncomingMs <= knownReadMs) return;
+    receiptSyncState.set(chatId, {
+      deliveredMs: Math.max(knownDeliveredMs, latestIncomingMs),
+      readMs: latestIncomingMs,
+    });
+    void upsertChatReceipt(chatId, uid, true).catch(() => {
+      receiptSyncState.delete(chatId);
+    });
+  } else if (latestIncomingMs > knownDeliveredMs) {
+    receiptSyncState.set(chatId, {
+      deliveredMs: latestIncomingMs,
+      readMs: knownReadMs,
+    });
+    void upsertChatReceipt(chatId, uid, false).catch(() => {
+      receiptSyncState.delete(chatId);
+    });
+  }
+}
+
+function getChatCounts(chat: ChatRecord): {
+  unreadCount: number;
+  incomingTotal: number;
+  totalMessages: number;
+} {
+  const msgs = chatMessagesMap.get(chat.id) ?? [];
+  const myReceipt = (chatReceiptsMap.get(chat.id) ?? []).find(
+    (r) => r.uid === currentUser?.uid
+  );
+  const lastSeenMs = Math.max(
+    normalizeSeenMs(chatSeenSecMap[chat.id]),
+    getTimestampMs(myReceipt?.readAt)
+  );
+  const incomingMsgs = msgs.filter((m) => m.senderUid !== currentUser?.uid);
+  const unreadFromMsgs = incomingMsgs.filter(
+    (m) => (getTimestampMs(m.createdAt) || Number.MAX_SAFE_INTEGER) > lastSeenMs
+  ).length;
+  const unreadFromNotifs = notificationsList.filter(
+    (n) => !n.read && doesNotifMatchChat(n, chat)
+  ).length;
+  const unreadCount =
+    activeChat?.id === chat.id ? 0 : Math.max(unreadFromMsgs, unreadFromNotifs);
+  return {
+    unreadCount,
+    incomingTotal: incomingMsgs.length,
+    totalMessages: msgs.length,
+  };
+}
+
+function markChatAsRead(chat: ChatRecord): void {
+  if (!currentUser) return;
+  const msgs = chatMessagesMap.get(chat.id) ?? [];
+  const latestMsgMs = msgs.reduce(
+    (max, m) => Math.max(max, getTimestampMs(m.createdAt)),
+    0
+  );
+  chatSeenSecMap[chat.id] = Math.max(
+    normalizeSeenMs(chatSeenSecMap[chat.id]),
+    latestMsgMs,
+    Date.now()
+  );
+  saveChatSeenMap(currentUser.uid);
+
+  if (document.visibilityState === 'visible') {
+    syncMyChatReceipt(chat.id, msgs, true);
+  }
+
+  const matching = notificationsList.filter((n) => !n.read && doesNotifMatchChat(n, chat));
+  if (matching.length) {
+    matching.forEach((n) => {
+      n.read = true;
+      void markNotificationRead(n.id);
+    });
+    if (activeTab !== '') renderTopbar();
+  }
+  syncTabBadges();
+}
+
+function syncTabBadges(): void {
+  const totalUnreadChats = currentUser
+    ? chatsList.reduce((sum, c) => sum + getChatCounts(c).unreadCount, 0)
+    : 0;
+  const requestsBadgeCount = getUnseenRequestsBadgeCount();
+  const timelineBadgeCount = getUnseenTimelineCount();
+
+  const setBadge = (tabName: string, count: number) => {
+    const iconEl = document.querySelector<HTMLElement>(`.tab[data-tab="${tabName}"] .tab-icon`);
+    if (!iconEl) return;
+    let badge = iconEl.querySelector<HTMLElement>('.tab-badge');
+    if (count > 0) {
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'tab-badge';
+        iconEl.appendChild(badge);
+      }
+      badge.textContent = count > 99 ? '99+' : String(count);
+    } else if (badge) {
+      badge.remove();
+    }
+  };
+
+  setBadge('Chat', totalUnreadChats);
+  setBadge('Requests', requestsBadgeCount);
+  setBadge('Timeline', timelineBadgeCount);
+}
+
+function syncChatSummaryListeners(): void {
+  const activeIds = new Set(chatsList.map((c) => c.id));
+  chatSummaryUnsubs.forEach((unsub, id) => {
+    if (!activeIds.has(id)) {
+      unsub();
+      chatSummaryUnsubs.delete(id);
+      chatMessagesMap.delete(id);
+    }
+  });
+  chatReceiptUnsubs.forEach((unsub, id) => {
+    if (!activeIds.has(id)) {
+      unsub();
+      chatReceiptUnsubs.delete(id);
+      chatReceiptsMap.delete(id);
+      loadedReceiptsChats.delete(id);
+      receiptSyncState.delete(id);
+    }
+  });
+
+  chatsList.forEach((c) => {
+    if (!chatSummaryUnsubs.has(c.id)) {
+      const unsub = subscribeChatPreviewMessages(c.id, (msgs) => {
+        chatMessagesMap.set(c.id, msgs);
+        if (activeChat?.id === c.id && document.visibilityState === 'visible') {
+          markChatAsRead(c);
+        } else {
+          syncMyChatReceipt(c.id, msgs, false);
+          syncTabBadges();
+          if (activeTab === 'Chat' && !activeChat && !pointerDownActive) {
+            void renderMessages(searchInputEl.value, true);
+          }
+        }
+      });
+      chatSummaryUnsubs.set(c.id, unsub);
+    }
+
+    if (!chatReceiptUnsubs.has(c.id)) {
+      const unsubReceipt = subscribeChatReceipts(c.id, (receipts) => {
+        chatReceiptsMap.set(c.id, receipts);
+        loadedReceiptsChats.add(c.id);
+        const msgs = chatMessagesMap.get(c.id) ?? [];
+        const isReadingOpenChat =
+          activeChat?.id === c.id && document.visibilityState === 'visible';
+        syncMyChatReceipt(c.id, msgs, isReadingOpenChat);
+        if (activeChat?.id === c.id) {
+          refreshActiveChatTick?.();
+        } else {
+          syncTabBadges();
+          if (activeTab === 'Chat' && !activeChat && !pointerDownActive) {
+            void renderMessages(searchInputEl.value, true);
+          }
+        }
+      });
+      chatReceiptUnsubs.set(c.id, unsubReceipt);
+    }
+  });
+  syncTabBadges();
+}
+
+function rebuildMergedPosts(): void {
+  const map = new Map<string, PostRecord>();
+  followerPostsCache.forEach((p) => map.set(p.id, p));
+  publicPostsCache.forEach((p) => map.set(p.id, p));
+  myPostsCache.forEach((p) => map.set(p.id, p));
+  postsList = Array.from(map.values()).sort(
+    (a, b) => (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0)
+  );
+  syncTabBadges();
+}
+
+function rebuildMergedMeetups(): void {
+  const map = new Map<string, MeetupRecord>();
+  publicMeetupsCache.forEach((m) => map.set(m.id, m));
+  myMeetupsCache.forEach((m) => map.set(m.id, m));
+  meetupsList = Array.from(map.values()).sort((a, b) =>
+    a.startsAtIso.localeCompare(b.startsAtIso)
+  );
+}
+
+function maybeTouchPresence(force = false): void {
+  if (!currentUser || !publicProfile) return;
+  const now = Date.now();
+  if (!force && now - lastPresenceTouchMs < 60 * 1000) return;
+  lastPresenceTouchMs = now;
+  void touchMyPresence(currentUser.uid, publicProfile.availableToTalk);
+}
+
+function getPresenceInfo(p: PublicProfile | null | undefined): {
+  dotClass: 'online' | 'avail' | 'away';
+  label: string;
+} {
+  if (!p) {
+    return { dotClass: 'away', label: t('awayStatus') };
+  }
+  const sec = p.updatedAt?.seconds;
+  const ageSec = sec ? Math.max(0, Math.floor(Date.now() / 1000) - sec) : null;
+  if (p.availableToTalk) {
+    if (ageSec !== null && ageSec < 600) {
+      return { dotClass: 'online', label: t('activeNow') };
+    }
+    return {
+      dotClass: 'avail',
+      label: ageSec !== null ? `${t('availableStatus')} · ${formatTime(p.updatedAt)}` : t('availableStatus'),
+    };
+  }
+  return {
+    dotClass: 'away',
+    label: ageSec !== null ? `${t('awayStatus')} · ${formatTime(p.updatedAt)}` : t('awayStatus'),
+  };
+}
+
+function renderPresenceHtml(p: PublicProfile | null | undefined): string {
+  const info = getPresenceInfo(p);
+  const textColor =
+    info.dotClass === 'online'
+      ? '#087c58'
+      : info.dotClass === 'avail'
+      ? '#2472bd'
+      : '#78847d';
+  return `<span class="presence-line" style="color:${textColor}"><span class="presence-dot ${info.dotClass}"></span>${escapeHtml(info.label)}</span>`;
+}
+
+function getChatPeerProfile(chat: ChatRecord): PublicProfile | null {
+  if (chat.isGroup || !currentUser) return null;
+  const peerUid = chat.participantIds.find((id) => id !== currentUser?.uid);
+  if (!peerUid) return null;
+  return publicProfiles.find((p) => p.uid === peerUid) ?? null;
+}
+
+function startPublicProfilesListener(): void {
+  cleanupPublicProfilesSubscription();
+  publicProfilesUnsub = subscribePublicProfiles((profiles) => {
+    publicProfiles = profiles;
+    if (currentUser) {
+      const mine = profiles.find((p) => p.uid === currentUser?.uid);
+      if (mine) publicProfile = mine;
+    }
+    if (activeTab === 'Search' && !searchInputEl.value.trim()) {
+      renderSearch('');
+    } else if (activeTab === 'Chat') {
+      if (activeChat && !activeChat.isGroup) {
+        const peer = getChatPeerProfile(activeChat);
+        const hdr = document.getElementById('chat-peer-status');
+        if (hdr && peer) hdr.innerHTML = renderPresenceHtml(peer);
+      } else if (!activeChat) {
+        void renderMessages(searchInputEl.value, true);
+      }
+    }
+  });
+}
+
+function startLiveDataListeners(uid: string): void {
+  startNotificationListener(uid);
+  startPublicProfilesListener();
+
+  avatarsUnsub = subscribePublicAvatars((map) => {
+    avatarsMap = map;
+    if (activeTab === 'Search' && !searchInputEl.value.trim()) {
+      renderSearch('');
+    } else if (activeTab === 'Timeline') {
+      renderTimelineListOnly(searchInputEl.value);
+    } else if (activeTab === 'Chat' && !activeChat) {
+      void renderMessages(searchInputEl.value, true);
+    } else if (activeTab === 'Account' && activeAccountSubtab === 'Profile') {
+      renderProfilePostsOnly();
+    }
+  });
+
+  followingUnsub = subscribeFollowing(uid, (items) => {
+    followingList = items;
+    if (activeTab === 'Search') renderSearch(searchInputEl.value);
+    void fetchFollowerFeedPosts(uid, items)
+      .then((posts) => {
+        followerPostsCache = posts;
+        rebuildMergedPosts();
+        if (activeTab === 'Timeline') {
+          renderTimelineListOnly(searchInputEl.value);
+        }
+      })
+      .catch(() => {
+        // Handled on next explicit refresh
+      });
+  });
+
+  followersUnsub = subscribeMyFollowers(uid, (items) => {
+    followersList = items;
+    if (activeTab === 'Account' && activeAccountSubtab === 'Profile') {
+      renderProfilePostsOnly();
+    }
+  });
+
+  blocksUnsub = subscribeMyBlocks(uid, (items) => {
+    blocksList = items;
+    syncTabBadges();
+    if (activeTab === 'Search') renderSearch(searchInputEl.value);
+    else if (activeTab === 'Timeline') renderTimelineListOnly(searchInputEl.value);
+    else if (activeTab === 'Chat' && !activeChat) void renderMessages(searchInputEl.value, true);
+    else if (activeTab === 'Requests') void renderRequests(activeRequestSubtab, true);
+    else if (activeTab === '') renderNotificationAlertsOnly();
+  });
+
+  ratingsUnsub = subscribeRatings((items) => {
+    ratingsList = items;
+    if (activeTab === 'Account' && activeAccountSubtab === 'Profile') {
+      renderProfilePostsOnly();
+    }
+  });
+
+  publicPostsUnsub = subscribePublicPosts((items) => {
+    publicPostsCache = items;
+    rebuildMergedPosts();
+    if (activeTab === 'Timeline') {
+      renderTimelineListOnly(searchInputEl.value);
+    }
+  });
+
+  myPostsUnsub = subscribeMyPosts(uid, (items) => {
+    myPostsCache = items;
+    rebuildMergedPosts();
+    if (activeTab === 'Timeline') {
+      renderTimelineListOnly(searchInputEl.value);
+    } else if (activeTab === 'Account' && activeAccountSubtab === 'Profile') {
+      renderProfilePostsOnly();
+    }
+  });
+
+  publicMeetupsUnsub = subscribePublicMeetups((items) => {
+    publicMeetupsCache = items;
+    rebuildMergedMeetups();
+    if (activeTab === 'Timeline') {
+      renderTimelineListOnly(searchInputEl.value);
+    }
+  });
+
+  myMeetupsUnsub = subscribeMyMeetups(uid, (items) => {
+    myMeetupsCache = items;
+    rebuildMergedMeetups();
+    if (activeTab === 'Timeline') {
+      renderTimelineListOnly(searchInputEl.value);
+    }
+  });
+
+  incomingReqUnsub = subscribeRequests(uid, 'Incoming', (items) => {
+    incomingRequestsList = items;
+    syncTabBadges();
+    if (activeTab === 'Requests') {
+      void renderRequests(activeRequestSubtab, true);
+    }
+  });
+
+  outgoingReqUnsub = subscribeRequests(uid, 'Outgoing', (items) => {
+    outgoingRequestsList = items;
+    syncTabBadges();
+    if (activeTab === 'Requests') {
+      void renderRequests(activeRequestSubtab, true);
+    }
+  });
+
+  chatsUnsub = subscribeMyChats(uid, (items) => {
+    chatsList = items;
+    syncChatSummaryListeners();
+    if (activeChat) {
+      const updated = items.find((c) => c.id === activeChat?.id);
+      if (updated) activeChat = updated;
+    } else if (activeTab === 'Chat') {
+      void renderMessages(searchInputEl.value, true);
+    }
+  });
+
+  announcementsUnsub = subscribeAnnouncements((items) => {
+    announcementsList = items;
+    if (activeTab === '') {
+      renderNotificationAlertsOnly();
+    }
+  });
+
+  invitationsUnsub = subscribeMyInvitations(uid, (items) => {
+    invitationsList = items;
+    if (document.getElementById('invite-links-list')) {
+      renderInviteModalLinksList();
+    }
+  });
+}
+
+function isNotificationAllowedBySettings(n: NotificationRecord): boolean {
+  if (isBlockedUid(n.actorUid)) return false;
+  if (!notifSettings) return true;
+  if (n.type === 'message') return notifSettings.privateMessages;
+  if (n.type === 'group_message') return notifSettings.groupAlerts;
+  return true;
+}
+
+function visibleNotifications(): NotificationRecord[] {
+  return notificationsList.filter(isNotificationAllowedBySettings);
+}
+
+function getUserRatingStats(uid: string): { avg: string; count: number; myScore: number } {
+  const targetRatings = ratingsList.filter((r) => r.targetUid === uid);
+  const count = targetRatings.length;
+  const avg = count
+    ? (targetRatings.reduce((sum, r) => sum + r.score, 0) / count).toFixed(1)
+    : '0.0';
+  const myScore =
+    targetRatings.find((r) => r.raterUid === currentUser?.uid)?.score ?? 0;
+  return { avg, count, myScore };
+}
+
+function syncOfflineBanner(): void {
+  const offlineBar = document.getElementById('bc-offline-bar');
+  if (offlineBar) {
+    offlineBar.hidden = getPwaInstallState().isOnline;
+  }
+}
+
+function openPwaInstallModal(): void {
+  const pwa = getPwaInstallState();
+  if (pwa.canPromptNativeInstall) {
+    void triggerNativePwaInstall().then((accepted) => {
+      if (accepted) toast('Bitacorner installed!');
+    });
+    return;
+  }
+  if (pwa.isIOS) {
+    openModal(`
+      <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
+      <h2>Install on iPhone / iPad</h2>
+      <p style="margin-top:8px">Add Bitacorner to your Home Screen for full-screen mobile access and offline caching:</p>
+      <div style="text-align:left;background:#f5f9f7;border:1px solid #dfeae4;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.55;margin:14px 0">
+        1. Tap the <b>Share</b> icon in Safari's toolbar.<br>
+        2. Scroll down and tap <b>Add to Home Screen</b>.<br>
+        3. Tap <b>Add</b> to install Bitacorner.
+      </div>
+      <button type="button" class="btn primary" id="pwa-guide-close" style="width:100%">Got it</button>
+    `);
+  } else {
+    const inEmbeddedFrame = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+    openModal(`
+      <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
+      <h2>Install Bitacorner App</h2>
+      <p style="margin-top:8px">Install Bitacorner on your phone or desktop for fast home-screen launch and offline support:</p>
+      <div style="text-align:left;background:#f5f9f7;border:1px solid #dfeae4;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.55;margin:14px 0">
+        ${
+          inEmbeddedFrame
+            ? 'Browsers block app installation inside an embedded preview. Open your published app link directly in Chrome, Edge, or Safari, then choose <b>Install app</b> or <b>Add to Home screen</b>.'
+            : 'Open your browser menu (⋮ or share icon) and choose <b>Install app</b> or <b>Add to Home screen</b>. If Chrome says the app cannot be installed on a private dev link, publish the app and install from the live shared URL.'
+        }
+      </div>
+      <button type="button" class="btn primary" id="pwa-guide-close" style="width:100%">Close</button>
+    `);
+  }
+  document.getElementById('pwa-guide-close')?.addEventListener('click', closeModal);
+}
+
+function renderTopbar(titleOverride?: string): void {
+  if (titleOverride) {
+    topbarEl.innerHTML = `<button class="icon-btn" id="topbar-back" aria-label="Back">←</button><b style="margin-right:auto;margin-left:18px">${escapeHtml(titleOverride)}</b>`;
+    document.getElementById('topbar-back')?.addEventListener('click', () => {
+      cleanupChatSubscription();
+      activeChat = null;
+      void showTab('Search');
+    });
+    return;
+  }
+  const hasUnread = visibleNotifications().some((n) => !n.read);
+  const pwa = getPwaInstallState();
+  const showInstallBtn = !pwa.isInstalled && (pwa.canPromptNativeInstall || pwa.isIOS);
+  topbarEl.innerHTML = `
+    <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
+    <div class="top-actions" style="align-items:center">
+      ${
+        showInstallBtn
+          ? `<button type="button" class="pwa-install-btn" id="topbar-pwa-install" aria-label="Install app">
+               <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 16v1a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+               Install
+             </button>`
+          : ''
+      }
+      <button class="icon-btn" id="topbar-refresh" aria-label="Refresh">
+        <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <button class="icon-btn" id="topbar-notif" aria-label="Notifications">
+        <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        ${hasUnread ? '<span class="dot"></span>' : ''}
+      </button>
+    </div>`;
+
+  document.getElementById('topbar-pwa-install')?.addEventListener('click', () => {
+    openPwaInstallModal();
+  });
+  document.getElementById('topbar-refresh')?.addEventListener('click', async () => {
+    if (!currentUser) {
+      toast('Sign in to sync latest updates');
+      return;
+    }
+    await refreshAuthenticatedData();
+    await renderCurrentView();
+    toast('Synced');
+  });
+  document.getElementById('topbar-notif')?.addEventListener('click', () => {
+    void showNotifications();
+  });
+}
+
+function syncTabHighlight(tab: TabName): void {
+  document.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+}
+
+async function handleGoogleLogin(): Promise<void> {
+  try {
+    const mode = await signInWithGoogle();
+    if (mode === 'redirect') return;
+    loginScreenEl.classList.add('hidden');
+    closeModal();
+    toast('Signed in with Google');
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      toast('Sign-in window closed');
+    } else if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      toast(t('popupBlockedHint'));
+    } else if (code === 'auth/network-request-failed') {
+      toast('Network error — check connection and try again');
+    } else if (code === 'auth/web-storage-unsupported') {
+      toast('Enable cookies/site storage in browser settings to stay signed in');
+    } else if (code === 'auth/unauthorized-domain') {
+      toast('This domain is not authorized for Google Sign-In');
+    } else {
+      toast('Google sign-in failed');
+    }
+  }
+}
+
+function requireSignedInModal(actionLabel = 'continue'): void {
+  openModal(`
+    <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
+    <h2>${escapeHtml(t('signInGoogle'))}</h2>
+    <p>Sign in with your Google account to ${escapeHtml(actionLabel)}.</p>
+    <button class="google-btn" id="modal-google-btn"><span class="google-g">G</span>${escapeHtml(t('signInGoogle'))}</button>
+    <small>Your private email is stored only in your owner-only profile.</small>
+  `);
+  document.getElementById('modal-google-btn')?.addEventListener('click', () => {
+    void handleGoogleLogin();
+  });
+}
+
+type DecodedPhotoSource = {
+  width: number;
+  height: number;
+  draw: (
+    ctx: CanvasRenderingContext2D,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    dw: number,
+    dh: number
+  ) => void;
+  close: () => void;
+};
+
+async function decodeImageFile(file: File): Promise<DecodedPhotoSource> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      if (bitmap.width > 0 && bitmap.height > 0) {
+        return {
+          width: bitmap.width,
+          height: bitmap.height,
+          draw: (ctx, sx, sy, sw, sh, dw, dh) =>
+            ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, dw, dh),
+          close: () => bitmap.close(),
+        };
+      }
+      bitmap.close();
+    } catch {
+      // Fall through to FileReader / ObjectURL
+    }
+  }
+
+  const loadHtmlImage = (src: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => {
+        if (el.naturalWidth > 0 && el.naturalHeight > 0) resolve(el);
+        else reject(new Error('Image has zero dimensions'));
+      };
+      el.onerror = () => reject(new Error('Image load failed'));
+      el.src = src;
+    });
+
+  const readViaFileReader = async (): Promise<DecodedPhotoSource> => {
+    const fileDataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () =>
+        typeof reader.result === 'string'
+          ? resolve(reader.result)
+          : reject(new Error('FileReader produced non-string result'));
+      reader.onerror = () => reject(new Error('FileReader error'));
+      reader.readAsDataURL(file);
+    });
+    const img = await loadHtmlImage(fileDataUrl);
+    return {
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+      draw: (ctx, sx, sy, sw, sh, dw, dh) =>
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh),
+      close: () => undefined,
+    };
+  };
+
+  const readViaObjectUrl = async (): Promise<DecodedPhotoSource> => {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await loadHtmlImage(objectUrl);
+      return {
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        draw: (ctx, sx, sy, sw, sh, dw, dh) =>
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh),
+        close: () => URL.revokeObjectURL(objectUrl),
+      };
+    } catch (err) {
+      URL.revokeObjectURL(objectUrl);
+      throw err;
+    }
+  };
+
+  const strategies =
+    file.size > 5 * 1024 * 1024
+      ? [readViaObjectUrl, readViaFileReader]
+      : [readViaFileReader, readViaObjectUrl];
+
+  for (const attempt of strategies) {
+    try {
+      return await attempt();
+    } catch {
+      // Try next strategy
+    }
+  }
+
+  throw new Error(
+    'This photo format cannot be read by your browser. Please pick a JPG or PNG photo, or use your Google photo.'
+  );
+}
+
+async function resizeAvatarToDataUrl(file: File): Promise<string> {
+  const looksLikeImage =
+    file.type.startsWith('image/') ||
+    (!file.type && /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(file.name));
+  if (!looksLikeImage) {
+    throw new Error('Please choose a JPG, PNG, or WebP photo');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Image must be 15 MB or smaller');
+  }
+
+  const decoded = await decodeImageFile(file);
+  try {
+    const cropSize = Math.min(decoded.width, decoded.height);
+    const sx = Math.max(0, Math.floor((decoded.width - cropSize) / 2));
+    const sy = Math.max(0, Math.floor((decoded.height - cropSize) / 2));
+
+    const attempts: Array<[number, number]> = [
+      [160, 0.78],
+      [160, 0.65],
+      [160, 0.5],
+      [128, 0.55],
+      [96, 0.5],
+    ];
+
+    for (const [dim, quality] of attempts) {
+      const canvas = document.createElement('canvas');
+      canvas.width = dim;
+      canvas.height = dim;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Canvas unavailable');
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, dim, dim);
+      decoded.draw(ctx, sx, sy, cropSize, cropSize, dim, dim);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl.length <= 28000 && dataUrl.length <= AVATAR_DATA_URL_MAX) {
+        return dataUrl;
+      }
+    }
+
+    throw new Error('Image is too complex to compress; please pick another photo');
+  } finally {
+    decoded.close();
+  }
+}
+
+async function compressMediaImageFile(file: File): Promise<string> {
+  const looksLikeImage =
+    file.type.startsWith('image/') ||
+    (!file.type && /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(file.name));
+  if (!looksLikeImage) {
+    throw new Error('Please choose a JPG, PNG, or WebP photo');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Image must be 15 MB or smaller');
+  }
+
+  const decoded = await decodeImageFile(file);
+  try {
+    const attempts: Array<[number, number]> = [
+      [960, 0.8],
+      [840, 0.72],
+      [720, 0.65],
+      [560, 0.58],
+    ];
+    for (const [maxEdge, quality] of attempts) {
+      const scale = Math.min(1, maxEdge / Math.max(decoded.width, decoded.height));
+      const dw = Math.max(1, Math.round(decoded.width * scale));
+      const dh = Math.max(1, Math.round(decoded.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = dw;
+      canvas.height = dh;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Canvas unavailable');
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, dw, dh);
+      decoded.draw(ctx, 0, 0, decoded.width, decoded.height, dw, dh);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl.length <= 240000 && dataUrl.length <= MEDIA_IMAGE_DATA_URL_MAX) {
+        return dataUrl;
+      }
+    }
+    throw new Error('Photo is too large to compress; please pick another image');
+  } finally {
+    decoded.close();
+  }
+}
+
+function openImageLightboxModal(src: string, caption = 'Shared Photo'): void {
+  if (!isValidMediaImageUrl(src) && !isValidDisplayPhotoUrl(src)) return;
+  openModal(`
+    <h2 style="font-size:15px;margin-bottom:12px">${escapeHtml(caption)}</h2>
+    <img class="lightbox-img" src="${escapeHtml(src)}" alt="${escapeHtml(caption)}">
+  `);
+}
+
+function openProfilePhotoModal(): void {
+  if (!currentUser || !publicProfile || !privateProfile) {
+    requireSignedInModal('update your profile photo');
+    return;
+  }
+  const googlePhotoRaw = (currentUser.photoURL ?? '').trim();
+  const hasGooglePhoto =
+    googlePhotoRaw.startsWith('https://') && !validatePhotoUrl(googlePhotoRaw);
+  const savedPhoto = getMemberPhotoUrl(currentUser.uid, publicProfile.photoUrl);
+  const displayName = privateProfile.name || currentUser.displayName || 'Bitacorner User';
+
+  let pendingDataUrl: string | null = null;
+  let pendingGoogleUrl: string | null = null;
+
+  openModal(`
+    <h2 style="font-size:19px">${escapeHtml(t('profilePhoto'))}</h2>
+    <p style="margin:6px 0 4px">${escapeHtml(t('photoOptionalHint'))}</p>
+    <div class="photo-preview-box" id="photo-preview-box">${avatarHtml(displayName, savedPhoto)}</div>
+    <input id="photo-file-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
+    <div style="display:flex;flex-direction:column;gap:9px;margin-top:12px">
+      <label for="photo-file-input" class="btn" id="photo-pick-device" style="min-height:44px;width:100%;display:flex;align-items:center;justify-content:center">${escapeHtml(t('uploadFromDevice'))}</label>
+      ${
+        hasGooglePhoto
+          ? `<button type="button" class="btn" id="photo-use-google" style="min-height:44px;width:100%">${escapeHtml(t('useGooglePhoto'))}</button>`
+          : ''
+      }
+      <button type="button" class="btn primary" id="photo-save-btn" style="min-height:44px;width:100%;opacity:.55" disabled>${escapeHtml(t('savePhoto'))}</button>
+      ${
+        savedPhoto
+          ? `<button type="button" class="btn" id="photo-remove-btn" style="min-height:44px;width:100%;color:#b43232;border-color:#e8c7c7">${escapeHtml(t('removePhoto'))}</button>`
+          : ''
+      }
+    </div>
+  `);
+
+  const previewEl = document.getElementById('photo-preview-box');
+  const fileInputEl = document.getElementById('photo-file-input') as HTMLInputElement | null;
+  const saveBtn = document.getElementById('photo-save-btn') as HTMLButtonElement | null;
+  const removeBtn = document.getElementById('photo-remove-btn') as HTMLButtonElement | null;
+
+  const setSaveEnabled = (enabled: boolean) => {
+    if (!saveBtn) return;
+    saveBtn.disabled = !enabled;
+    saveBtn.style.opacity = enabled ? '1' : '.55';
+  };
+
+  fileInputEl?.addEventListener('change', async () => {
+    const file = fileInputEl.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await resizeAvatarToDataUrl(file);
+      pendingDataUrl = dataUrl;
+      pendingGoogleUrl = null;
+      if (previewEl) {
+        previewEl.innerHTML = avatarHtml(displayName, dataUrl);
+      }
+      setSaveEnabled(true);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not process image');
+    } finally {
+      fileInputEl.value = '';
+    }
+  });
+
+  document.getElementById('photo-use-google')?.addEventListener('click', () => {
+    if (!hasGooglePhoto) return;
+    pendingDataUrl = null;
+    pendingGoogleUrl = googlePhotoRaw;
+    if (previewEl) {
+      previewEl.innerHTML = avatarHtml(displayName, googlePhotoRaw);
+    }
+    setSaveEnabled(true);
+  });
+
+  saveBtn?.addEventListener('click', async () => {
+    if (!currentUser || !publicProfile) return;
+    saveBtn.disabled = true;
+    saveBtn.textContent = t('uploadingPhoto');
+    try {
+      if (pendingDataUrl) {
+        const nextUrl = await uploadProfilePhoto(
+          currentUser.uid,
+          pendingDataUrl,
+          publicProfile.isPublic
+        );
+        myPrivateAvatarUrl = nextUrl;
+        if (publicProfile.isPublic) {
+          avatarsMap.set(currentUser.uid, nextUrl);
+        } else {
+          avatarsMap.delete(currentUser.uid);
+        }
+        publicProfile = { ...publicProfile, photoUrl: '' };
+        publicProfiles = publicProfiles.map((p) =>
+          p.uid === currentUser?.uid ? { ...p, photoUrl: '' } : p
+        );
+      } else if (pendingGoogleUrl) {
+        const nextUrl = await setGoogleProfilePhoto(currentUser.uid, pendingGoogleUrl);
+        myPrivateAvatarUrl = '';
+        avatarsMap.delete(currentUser.uid);
+        publicProfile = { ...publicProfile, photoUrl: nextUrl };
+        publicProfiles = publicProfiles.map((p) =>
+          p.uid === currentUser?.uid ? { ...p, photoUrl: nextUrl } : p
+        );
+      } else {
+        return;
+      }
+      closeModal();
+      await renderCurrentView();
+      toast(t('photoUpdated'));
+    } catch (err) {
+      console.error('Failed to save profile photo:', err);
+      toast(err instanceof Error ? err.message : 'Could not save profile photo');
+      saveBtn.disabled = false;
+      saveBtn.textContent = t('savePhoto');
+    }
+  });
+
+  removeBtn?.addEventListener('click', async () => {
+    if (!currentUser || !publicProfile) return;
+    removeBtn.disabled = true;
+    try {
+      await removeProfilePhoto(currentUser.uid);
+      myPrivateAvatarUrl = '';
+      avatarsMap.delete(currentUser.uid);
+      publicProfile = { ...publicProfile, photoUrl: '' };
+      publicProfiles = publicProfiles.map((p) =>
+        p.uid === currentUser?.uid ? { ...p, photoUrl: '' } : p
+      );
+      closeModal();
+      await renderCurrentView();
+      toast(t('photoRemoved'));
+    } catch {
+      toast('Could not remove photo');
+      removeBtn.disabled = false;
+    }
+  });
+}
+
+function openPrimaryCategoryOnboardingModal(isOnboarding = false): void {
+  if (!currentUser || !publicProfile) return;
+  const selectableCats = CATEGORIES.filter((c) => c !== 'Following Activity');
+  let selectedCat = publicProfile.category || '';
+
+  openModal(`
+    <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
+    <h2 style="font-size:19px">${escapeHtml(t('chooseCategoryTitle'))}</h2>
+    <p style="margin-bottom:4px">${escapeHtml(t('chooseCategoryDesc'))}</p>
+    <div class="cat-picker-list" id="cat-picker-list">
+      ${selectableCats
+        .map(
+          (cat) => `
+        <button type="button" class="cat-picker-item ${selectedCat === cat ? 'selected' : ''}" data-pick-cat="${escapeHtml(cat)}">
+          <span>${escapeHtml(cat)}</span>
+          <span>${selectedCat === cat ? '✓' : ''}</span>
+        </button>`
+        )
+        .join('')}
+    </div>
+    <button type="button" class="btn primary" id="cat-picker-save" style="width:100%;height:42px;opacity:${selectedCat ? '1' : '.55'}" ${selectedCat ? '' : 'disabled'}>${escapeHtml(t('saveContinue'))}</button>
+  `);
+
+  const listEl = document.getElementById('cat-picker-list');
+  const saveBtn = document.getElementById('cat-picker-save') as HTMLButtonElement | null;
+
+  listEl?.querySelectorAll<HTMLButtonElement>('[data-pick-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedCat = btn.dataset.pickCat || '';
+      listEl.querySelectorAll<HTMLButtonElement>('[data-pick-cat]').forEach((item) => {
+        const isSel = item.dataset.pickCat === selectedCat;
+        item.classList.toggle('selected', isSel);
+        const mark = item.querySelector('span:last-child');
+        if (mark) mark.textContent = isSel ? '✓' : '';
+      });
+      if (saveBtn) {
+        saveBtn.disabled = !selectedCat;
+        saveBtn.style.opacity = selectedCat ? '1' : '.55';
+      }
+    });
+  });
+
+  saveBtn?.addEventListener('click', async () => {
+    if (!currentUser || !publicProfile || !selectedCat) return;
+    saveBtn.disabled = true;
+    await updateMyProfiles(currentUser.uid, { category: selectedCat });
+    publicProfile = { ...publicProfile, category: selectedCat };
+    publicProfiles = publicProfiles.map((p) =>
+      p.uid === currentUser?.uid ? { ...p, category: selectedCat } : p
+    );
+    onboardingCategoryDismissed = true;
+    closeModal();
+    if (isOnboarding || activeTab === 'Search') {
+      await showTab('Search');
+      activeSearchFilterMode = 'category';
+      activeCategoryFilter = selectedCat;
+      renderSearch('');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      await renderCurrentView();
+    }
+    toast(`${t('primaryCategory')}: ${selectedCat}`);
+  });
+}
+
+function buildInviteUrl(inviteId: string): string {
+  return `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(inviteId)}`;
+}
+
+async function copyTextUniversal(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall back to execCommand for Safari/Firefox/iframe clipboard restrictions
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function copyOrShareInviteLink(
+  url: string,
+  inviterName: string,
+  preferShare: boolean
+): Promise<void> {
+  if (preferShare && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: 'Bitacorner',
+        text: `${inviterName} invited you to connect on Bitacorner`,
+        url,
+      });
+      return;
+    } catch {
+      // User cancelled or share unsupported; fall back to copying link
+    }
+  }
+  const copied = await copyTextUniversal(url);
+  if (copied) {
+    toast(t('inviteCopied'));
+  } else {
+    const visibleInput = document.getElementById('personal-invite-url') as HTMLInputElement | null;
+    if (visibleInput) {
+      visibleInput.focus();
+      visibleInput.select();
+    }
+    toast(url);
+  }
+}
+
+function renderInviteModalLinksList(): void {
+  const listEl = document.getElementById('invite-links-list');
+  if (!listEl || !currentUser) return;
+  const personalId = getPersonalInviteId(currentUser.uid);
+
+  if (!invitationsList.length) {
+    listEl.innerHTML = `<p style="color:#78847d;font-size:12px;margin:12px 0">No custom invite links yet. Share your personal link above or create one below.</p>`;
+    return;
+  }
+
+  listEl.innerHTML = invitationsList
+    .map((inv) => {
+      const isPersonal = inv.id === personalId;
+      const modeLabel = isPersonal
+        ? 'Personal link'
+        : inv.mode === 'single'
+        ? '1 friend'
+        : 'Multi-friend';
+      const statusText =
+        inv.status === 'active'
+          ? 'Active'
+          : inv.status === 'claimed'
+          ? 'Claimed'
+          : 'Revoked';
+      const statusColor =
+        inv.status === 'active'
+          ? '#087c58'
+          : inv.status === 'claimed'
+          ? '#2472bd'
+          : '#8b958f';
+
+      return `
+        <div class="invite-row" data-inv-row="${escapeHtml(inv.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <b>${escapeHtml(modeLabel)}</b>
+            <span style="color:${statusColor};font-weight:700">${escapeHtml(statusText)} · ${escapeHtml(formatTime(inv.createdAt))}</span>
+          </div>
+          ${
+            inv.message
+              ? `<div style="color:#5c6a63;margin-top:3px">"${escapeHtml(inv.message)}"</div>`
+              : ''
+          }
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:7px">
+            ${
+              inv.status === 'active'
+                ? `<button type="button" class="btn" style="padding:5px 10px;font-size:11px" data-inv-copy="${escapeHtml(inv.id)}">${escapeHtml(t('copyLink'))}</button>`
+                : ''
+            }
+            <button type="button" class="btn" style="padding:5px 10px;font-size:11px" data-inv-claims="${escapeHtml(inv.id)}">Joined friends</button>
+            ${
+              inv.status === 'active' && !isPersonal
+                ? `<button type="button" class="btn" style="padding:5px 10px;font-size:11px;color:#b43232;border-color:#e8c7c7" data-inv-revoke="${escapeHtml(inv.id)}">Revoke</button>`
+                : `<button type="button" class="btn" style="padding:5px 10px;font-size:11px;color:#78847d" data-inv-delete="${escapeHtml(inv.id)}">Delete</button>`
+            }
+          </div>
+          <div id="inv-claims-${escapeHtml(inv.id)}"></div>
+        </div>`;
+    })
+    .join('');
+
+  listEl.querySelectorAll<HTMLButtonElement>('[data-inv-copy]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.invCopy;
+      if (!id || !publicProfile) return;
+      void copyOrShareInviteLink(buildInviteUrl(id), publicProfile.name, false);
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('[data-inv-revoke]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.invRevoke;
+      if (!id) return;
+      btn.disabled = true;
+      await revokeInvitation(id);
+      invitationsList = invitationsList.map((item) =>
+        item.id === id ? { ...item, status: 'revoked' } : item
+      );
+      renderInviteModalLinksList();
+      toast('Invite link revoked');
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('[data-inv-delete]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.invDelete;
+      if (!id) return;
+      btn.disabled = true;
+      await deleteInvitation(id);
+      invitationsList = invitationsList.filter((item) => item.id !== id);
+      renderInviteModalLinksList();
+      toast('Invite link removed');
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('[data-inv-claims]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.invClaims;
+      if (!id) return;
+      const box = document.getElementById(`inv-claims-${id}`);
+      if (!box) return;
+      if (box.dataset.loaded === '1') {
+        box.innerHTML = '';
+        delete box.dataset.loaded;
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const claims: InviteClaimRecord[] = await fetchInviteClaims(id);
+        box.dataset.loaded = '1';
+        if (!claims.length) {
+          box.innerHTML = `<div class="invite-claims-box" style="color:#78847d">No friends have joined through this link yet.</div>`;
+        } else {
+          box.innerHTML = `<div class="invite-claims-box">${claims
+            .map(
+              (c) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0">
+                <button type="button" data-claim-uid="${escapeHtml(c.claimerUid)}" style="border:0;background:none;padding:0;font:inherit;color:#327be8;font-weight:700;cursor:pointer;text-align:left">${escapeHtml(c.claimerName)} <span class="handle-short">@${escapeHtml(c.claimerUsername)}</span></button>
+                <small style="color:#78847d">${escapeHtml(formatTime(c.createdAt))}</small>
+              </div>`
+            )
+            .join('')}</div>`;
+          box.querySelectorAll<HTMLButtonElement>('[data-claim-uid]').forEach((pBtn) => {
+            pBtn.addEventListener('click', () => {
+              const targetUid = pBtn.dataset.claimUid;
+              if (targetUid) openPersonModal(targetUid);
+            });
+          });
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+function openInviteFriendsModal(): void {
+  if (!currentUser || !publicProfile || !privateProfile) {
+    requireSignedInModal('invite friends');
+    return;
+  }
+
+  const personalId = getPersonalInviteId(currentUser.uid);
+  const personalUrl = buildInviteUrl(personalId);
+  const myProfile = publicProfile;
+
+  openModal(`
+    <h2 style="font-size:19px">${escapeHtml(t('inviteFriends'))}</h2>
+    <p style="margin:4px 0 8px">${escapeHtml(t('inviteViaLink'))}</p>
+    <div class="invite-box">
+      <div style="font-size:11px;font-weight:800;color:#4f5c55">${escapeHtml(t('yourInviteLink'))}</div>
+      <input class="invite-url-input" id="personal-invite-url" type="text" readonly value="${escapeHtml(personalUrl)}" aria-label="${escapeHtml(t('yourInviteLink'))}">
+      <div style="display:flex;gap:8px;margin-top:9px">
+        <button type="button" class="btn primary" id="invite-copy-personal" style="flex:1;min-height:40px">${escapeHtml(t('copyLink'))}</button>
+        <button type="button" class="btn" id="invite-share-personal" style="flex:1;min-height:40px">${escapeHtml(t('shareLink'))}</button>
+      </div>
+    </div>
+    <form id="create-invite-form" style="text-align:left;margin-top:12px">
+      <input id="custom-invite-msg" maxlength="${INVITE_MESSAGE_MAX}" placeholder="${escapeHtml(t('inviteNotePlaceholder'))}" style="width:100%;padding:9px 11px;border:1px solid #d8dedb;border-radius:10px;font:inherit;font-size:13px;margin-bottom:8px">
+      <div style="display:flex;gap:8px;align-items:center">
+        <select id="custom-invite-mode" style="flex:1;height:38px;border:1px solid #d8dedb;border-radius:10px;padding:0 8px;font:inherit;font-size:12px;background:#fff">
+          <option value="multi">${escapeHtml(t('inviteMulti'))}</option>
+          <option value="single">${escapeHtml(t('inviteSingle'))}</option>
+        </select>
+        <button type="submit" class="btn" id="create-custom-invite-btn" style="min-height:38px;white-space:nowrap">${escapeHtml(t('createInviteBtn'))}</button>
+      </div>
+    </form>
+    <div style="text-align:left;margin-top:14px;font-size:12px;font-weight:800;color:#4f5c55">${escapeHtml(t('invitedFriendsTitle'))}</div>
+    <div class="invite-list" id="invite-links-list"></div>
+  `);
+
+  const personalInput = document.getElementById('personal-invite-url') as HTMLInputElement | null;
+  personalInput?.addEventListener('click', () => personalInput.select());
+
+  void ensurePersonalInvitation(myProfile)
+    .then((created) => {
+      if (!invitationsList.some((x) => x.id === created.id)) {
+        invitationsList = [created, ...invitationsList];
+      } else {
+        invitationsList = invitationsList.map((x) => (x.id === created.id ? created : x));
+      }
+      renderInviteModalLinksList();
+    })
+    .catch((err) => {
+      console.error('Could not initialize personal invite:', err);
+    });
+
+  renderInviteModalLinksList();
+
+  document.getElementById('invite-copy-personal')?.addEventListener('click', () => {
+    void ensurePersonalInvitation(myProfile).catch(() => undefined);
+    void copyOrShareInviteLink(personalUrl, myProfile.name, false);
+  });
+
+  document.getElementById('invite-share-personal')?.addEventListener('click', () => {
+    void ensurePersonalInvitation(myProfile).catch(() => undefined);
+    void copyOrShareInviteLink(personalUrl, myProfile.name, true);
+  });
+
+  document.getElementById('create-invite-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!publicProfile) return;
+    const msgEl = document.getElementById('custom-invite-msg') as HTMLInputElement | null;
+    const modeEl = document.getElementById('custom-invite-mode') as HTMLSelectElement | null;
+    const submitBtn = document.getElementById('create-custom-invite-btn') as HTMLButtonElement | null;
+    const mode = modeEl?.value === 'single' ? 'single' : 'multi';
+    const message = msgEl?.value ?? '';
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const created = await createFriendInvitation(publicProfile, mode, message);
+      invitationsList = [created, ...invitationsList.filter((x) => x.id !== created.id)];
+      if (msgEl) msgEl.value = '';
+      renderInviteModalLinksList();
+      await copyOrShareInviteLink(buildInviteUrl(created.id), publicProfile.name, false);
+      toast(t('inviteCreated'));
+    } catch {
+      toast('Could not create invite link');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
+
+async function handlePendingInviteIfNeeded(): Promise<boolean> {
+  if (!currentUser || !publicProfile || !pendingInviteId) return false;
+  const inviteId = pendingInviteId;
+  clearPendingInvite();
+  applyLocalizedStaticChrome();
+
+  let result;
+  try {
+    result = await fetchInvitationById(inviteId);
+  } catch {
+    toast('Could not open invitation link');
+    return false;
+  }
+
+  const { invitation, inviterProfile, alreadyClaimed } = result;
+  if (!invitation) {
+    toast('Invite link not found or expired');
+    return false;
+  }
+
+  if (invitation.inviterUid === currentUser.uid) {
+    toast('This is your own invite link');
+    openInviteFriendsModal();
+    return true;
+  }
+
+  const inviterName = inviterProfile?.name || invitation.inviterName;
+  const inviterUsername = inviterProfile?.username || invitation.inviterUsername;
+  const inviterPhoto = getMemberPhotoUrl(invitation.inviterUid, inviterProfile?.photoUrl);
+
+  const continueOnboardingAfterInvite = () => {
+    if (currentUser && publicProfile && !publicProfile.category && !onboardingCategoryDismissed) {
+      openPrimaryCategoryOnboardingModal(true);
+    }
+  };
+
+  if (alreadyClaimed) {
+    openModal(`
+      <div class="avatar-large" style="margin:10px auto">${avatarHtml(inviterName, inviterPhoto)}</div>
+      <h2 style="font-size:19px">${escapeHtml(t('acceptInviteTitle'))}</h2>
+      <p>You already connected with <b>${escapeHtml(inviterName)}</b> (@${escapeHtml(inviterUsername)}) via this invite.</p>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:14px;flex-wrap:wrap">
+        <button type="button" class="btn primary" id="invite-already-msg">Message</button>
+        <button type="button" class="btn" id="invite-already-profile">View Profile</button>
+      </div>
+    `);
+    document.getElementById('invite-already-msg')?.addEventListener('click', async () => {
+      if (!currentUser || !publicProfile) return;
+      const targetProf: PublicProfile = inviterProfile ?? {
+        uid: invitation.inviterUid,
+        name: inviterName,
+        username: inviterUsername,
+        bio: '',
+        category: '',
+        priceLabel: 'Free',
+        availableToTalk: true,
+        isPublic: true,
+        verified: false,
+        tier: 'Basic',
+      };
+      const chatId = await startOrOpenDirectChat(publicProfile, targetProf);
+      chatsList = await fetchMyChats(currentUser.uid);
+      activeChat = chatsList.find((c) => c.id === chatId) ?? null;
+      closeModal();
+      await showTab('Chat');
+    });
+    document.getElementById('invite-already-profile')?.addEventListener('click', () => {
+      closeModal();
+      if (inviterProfile) openPersonModal(inviterProfile.uid);
+      else continueOnboardingAfterInvite();
+    });
+    return true;
+  }
+
+  if (invitation.status !== 'active') {
+    toast('This invite link has already been used or revoked');
+    return false;
+  }
+
+  openModal(`
+    <div class="avatar-large" style="margin:10px auto">${avatarHtml(inviterName, inviterPhoto)}</div>
+    <h2 style="font-size:19px">${escapeHtml(inviterName)} invited you</h2>
+    <div class="handle">@${escapeHtml(inviterUsername)}${inviterProfile?.category ? ` · ${escapeHtml(inviterProfile.category)}` : ''}</div>
+    ${
+      invitation.message
+        ? `<p style="background:#f5f9f7;border-radius:10px;padding:10px 12px;margin:12px 0;color:#26312b">"${escapeHtml(invitation.message)}"</p>`
+        : `<p style="margin:10px 0">${escapeHtml(inviterProfile?.bio || 'Accept this invitation to follow and chat together on Bitacorner.')}</p>`
+    }
+    <div style="display:flex;flex-direction:column;gap:9px;margin-top:14px">
+      <button type="button" class="btn primary" id="invite-accept-msg" style="min-height:44px;width:100%">${escapeHtml(t('acceptAndMessage'))}</button>
+      <button type="button" class="btn" id="invite-accept-follow" style="min-height:42px;width:100%">${escapeHtml(t('acceptAndFollow'))}</button>
+    </div>
+  `);
+
+  const performAccept = async (openChatAfter: boolean) => {
+    if (!currentUser || !publicProfile) return;
+    const msgBtn = document.getElementById('invite-accept-msg') as HTMLButtonElement | null;
+    const followBtn = document.getElementById('invite-accept-follow') as HTMLButtonElement | null;
+    if (msgBtn) msgBtn.disabled = true;
+    if (followBtn) followBtn.disabled = true;
+    try {
+      const outcome = await acceptInvitation(invitation, publicProfile);
+      if (outcome === 'unavailable') {
+        toast('This invite link is no longer active');
+        closeModal();
+        continueOnboardingAfterInvite();
+        return;
+      }
+      followingList = await fetchMyFollowing(currentUser.uid);
+      if (openChatAfter) {
+        const targetProf: PublicProfile = inviterProfile ?? {
+          uid: invitation.inviterUid,
+          name: inviterName,
+          username: inviterUsername,
+          bio: '',
+          category: '',
+          priceLabel: 'Free',
+          availableToTalk: true,
+          isPublic: true,
+          verified: false,
+          tier: 'Basic',
+        };
+        const chatId = await startOrOpenDirectChat(publicProfile, targetProf);
+        chatsList = await fetchMyChats(currentUser.uid);
+        activeChat = chatsList.find((c) => c.id === chatId) ?? null;
+        closeModal();
+        await showTab('Chat');
+        toast(`Connected with ${inviterName}`);
+      } else {
+        closeModal();
+        await renderCurrentView();
+        toast(`Following @${inviterUsername}`);
+        continueOnboardingAfterInvite();
+      }
+    } catch (err) {
+      console.error('Failed to accept invite:', err);
+      toast('Could not accept invite');
+      if (msgBtn) msgBtn.disabled = false;
+      if (followBtn) followBtn.disabled = false;
+    }
+  };
+
+  document.getElementById('invite-accept-msg')?.addEventListener('click', () => {
+    void performAccept(true);
+  });
+  document.getElementById('invite-accept-follow')?.addEventListener('click', () => {
+    void performAccept(false);
+  });
+  return true;
+}
+
+function getBrowserNotificationPermission(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  try {
+    return Notification.permission;
+  } catch {
+    return 'unsupported';
+  }
+}
+
+async function requestBrowserNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
+  if (typeof window === 'undefined' || !('Notification' in window) || typeof Notification.requestPermission !== 'function') {
+    return 'unsupported';
+  }
+  try {
+    if (Notification.requestPermission.length > 0) {
+      return await new Promise<NotificationPermission>((resolve) => {
+        Notification.requestPermission((result) => resolve(result));
+      });
+    }
+    return await Notification.requestPermission();
+  } catch {
+    return getBrowserNotificationPermission();
+  }
+}
+
+function startNotificationListener(uid: string): void {
+  cleanupNotificationsSubscription();
+  let initialLoad = true;
+  notificationsUnsub = subscribeNotifications(uid, (items) => {
+    notificationsList = items;
+    if (!initialLoad && getBrowserNotificationPermission() === 'granted') {
+      for (const n of items) {
+        if (!n.read && !seenNotifIds.has(n.id) && isNotificationAllowedBySettings(n)) {
+          try {
+            new Notification('Bitacorner', { body: n.text });
+          } catch {
+            // Ignore browser notification restrictions
+          }
+        }
+      }
+    }
+    initialLoad = false;
+    items.forEach((n) => seenNotifIds.add(n.id));
+    if (activeTab !== '') renderTopbar();
+    syncTabBadges();
+    if (activeTab === 'Chat' && !activeChat && items.some((n) => !n.read && (n.type === 'message' || n.type === 'group_message'))) {
+      void renderMessages(searchInputEl.value, true);
+    } else if (activeTab === 'Requests' && items.some((n) => !n.read && n.type === 'request')) {
+      void renderRequests(activeRequestSubtab, true);
+    }
+  });
+}
+
+async function refreshAuthenticatedData(): Promise<void> {
+  if (!authReady || !currentUser) return;
+  const uid = currentUser.uid;
+  const profilesResult = await ensureUserProfiles(currentUser);
+  privateProfile = profilesResult.privateProfile;
+  publicProfile = profilesResult.publicProfile;
+  notifSettings = profilesResult.notificationSettings;
+
+  const [
+    allProfiles,
+    myAvatarDataUrl,
+    myFollowing,
+    myFollowers,
+    myBlocks,
+    myChats,
+    allAnnouncements,
+    inReqs,
+    outReqs,
+    myInvites,
+  ] = await Promise.all([
+    fetchPublicProfiles().catch(() => publicProfiles),
+    fetchMyAvatar(uid).catch(() => ''),
+    fetchMyFollowing(uid).catch(() => followingList),
+    fetchMyFollowers(uid).catch(() => followersList),
+    fetchMyBlocks(uid).catch(() => blocksList),
+    fetchMyChats(uid).catch(() => chatsList),
+    fetchAnnouncements().catch(() => announcementsList),
+    fetchRequests(uid, 'Incoming').catch(() => incomingRequestsList),
+    fetchRequests(uid, 'Outgoing').catch(() => outgoingRequestsList),
+    fetchMyInvitations(uid).catch(() => invitationsList),
+  ]);
+
+  publicProfiles = allProfiles;
+  myPrivateAvatarUrl = myAvatarDataUrl;
+  followingList = myFollowing;
+  followersList = myFollowers;
+  blocksList = myBlocks;
+  chatsList = myChats;
+  announcementsList = allAnnouncements;
+  incomingRequestsList = inReqs;
+  outgoingRequestsList = outReqs;
+  invitationsList = myInvites;
+
+  followerPostsCache = await fetchFollowerFeedPosts(uid, myFollowing).catch(() => followerPostsCache);
+  rebuildMergedPosts();
+
+  if (activeTab !== '') renderTopbar();
+  syncTabBadges();
+}
+
+function isFollowingUid(targetUid: string): boolean {
+  return followingList.some((f) => f.targetUid === targetUid);
+}
+
+function isBlockedUid(targetUid: string): boolean {
+  return blocksList.some((b) => b.blockedUid === targetUid);
+}
+
+function renderPersonCardHtml(p: PublicProfile): string {
+  const active = isFollowingUid(p.uid);
+  const isMe = p.uid === currentUser?.uid;
+  return `
+    <article class="person" data-profile-uid="${escapeHtml(p.uid)}">
+      <div class="person-pic">${avatarHtml(p.name, getMemberPhotoUrl(p.uid, p.photoUrl))}</div>
+      <div class="person-name">
+        ${escapeHtml(p.name)}
+        ${p.verified ? '<span class="verified">✓</span>' : ''}
+        <span class="handle-short">@${escapeHtml(p.username)}</span>
+      </div>
+      <div class="bio-short">${escapeHtml(p.bio || p.category || 'Bitacorner member')}</div>
+      <div class="person-actions">
+        <span class="price">${escapeHtml(p.priceLabel || 'Free')}</span>
+        ${
+          isMe
+            ? '<span class="price">You</span>'
+            : `<button class="follow ${active ? 'active' : ''}" data-follow-uid="${escapeHtml(p.uid)}">${active ? 'Following' : 'Follow'}</button>`
+        }
+      </div>
+      <div class="activity">${renderPresenceHtml(p)}</div>
+    </article>`;
+}
+
+function bindPersonCardEvents(container: HTMLElement): void {
+  container.querySelectorAll<HTMLElement>('[data-profile-uid]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const uid = card.dataset.profileUid;
+      if (uid) openPersonModal(uid);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-follow-uid]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!currentUser || !publicProfile) {
+        requireSignedInModal('follow people');
+        return;
+      }
+      const targetUid = btn.dataset.followUid;
+      const target = publicProfiles.find((x) => x.uid === targetUid);
+      if (!target) return;
+      const wasFollowing = isFollowingUid(target.uid);
+      btn.disabled = true;
+      try {
+        const nowFollowing = await toggleFollowUser(publicProfile, target, wasFollowing);
+        followingList = await fetchMyFollowing(currentUser.uid);
+        renderSearch(searchInputEl.value);
+        toast(nowFollowing ? `Following @${target.username}` : `Unfollowed @${target.username}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+function openPersonModal(uid: string): void {
+  const p = publicProfiles.find((x) => x.uid === uid);
+  if (!p) {
+    toast('Member profile not found or hidden');
+    return;
+  }
+  const active = isFollowingUid(p.uid);
+  const blocked = isBlockedUid(p.uid);
+  const isMe = p.uid === currentUser?.uid;
+  const rating = getUserRatingStats(p.uid);
+  const pendingOutgoing = outgoingRequestsList.find(
+    (r) => r.recipientUid === p.uid && r.status === 'pending'
+  );
+  const pendingIncoming = incomingRequestsList.find(
+    (r) => r.senderUid === p.uid && r.status === 'pending'
+  );
+
+  openModal(`
+    <div class="avatar-large" style="margin:14px auto">${avatarHtml(p.name, getMemberPhotoUrl(p.uid, p.photoUrl))}</div>
+    <h2>${escapeHtml(p.name)} ${p.verified ? '<span class="verified">✓</span>' : ''}</h2>
+    <div class="handle">@${escapeHtml(p.username)}${p.category ? ` · ${escapeHtml(p.category)}` : ''}</div>
+    <div style="margin-top:8px">${renderPresenceHtml(p)}</div>
+    <div style="margin-top:6px;font-size:12px;color:#5c6a63">★ <b>${escapeHtml(rating.avg)}</b> (${rating.count} ${rating.count === 1 ? 'rating' : 'ratings'})</div>
+    <p>${escapeHtml(p.bio || 'No bio added yet.')}</p>
+    <p><b>${escapeHtml(p.priceLabel || 'Free')}</b> · ${escapeHtml(p.tier)} member</p>
+    ${
+      isMe
+        ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+             <button class="btn primary" id="modal-edit-me">${escapeHtml(t('editProfile'))}</button>
+             <button class="btn" id="modal-edit-my-photo">${escapeHtml(getMemberPhotoUrl(currentUser?.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</button>
+           </div>`
+        : blocked
+        ? `
+          <p style="color:#b43232;font-size:12px;margin:12px 0">You blocked this user. Unblock them to interact.</p>
+          <button class="btn" id="modal-toggle-block" style="color:#b43232;border-color:#e8c7c7">Unblock</button>
+        `
+        : `
+          ${
+            currentUser
+              ? `<div style="margin:10px 0 12px;font-size:12px;color:#66736c">
+                  Rate @${escapeHtml(p.username)}:
+                  <span style="display:inline-flex;gap:4px;margin-left:4px">
+                    ${[1, 2, 3, 4, 5]
+                      .map(
+                        (star) =>
+                          `<button type="button" data-rate-star="${star}" style="border:0;background:none;font-size:18px;cursor:pointer;padding:0 2px;color:${star <= rating.myScore ? '#f59e0b' : '#cbd3ce'}" aria-label="Rate ${star} stars">★</button>`
+                      )
+                      .join('')}
+                  </span>
+                </div>`
+              : ''
+          }
+          ${
+            pendingOutgoing
+              ? `<div style="background:#fff7e0;color:#8a5a00;border-radius:10px;padding:8px 10px;font-size:12px;margin-bottom:10px">Chat request pending</div>`
+              : pendingIncoming
+              ? `<div style="background:#e8f8f2;color:#087c58;border-radius:10px;padding:8px 10px;font-size:12px;margin-bottom:10px">@${escapeHtml(p.username)} sent you a chat request</div>`
+              : `<div style="margin-top:8px">
+                   <input id="modal-req-msg" maxlength="${REQUEST_MESSAGE_MAX}" placeholder="Write an intro message..." style="width:100%;padding:10px 12px;border:1px solid #e2e7e4;border-radius:10px;font:inherit;margin-bottom:10px">
+                 </div>`
+          }
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+            ${
+              pendingIncoming
+                ? `<button class="btn primary" id="modal-accept-req">Accept Request</button>`
+                : pendingOutgoing
+                ? `<button class="btn" id="modal-cancel-req" style="color:#b43232;border-color:#e8c7c7">Cancel Request</button>`
+                : `<button class="btn primary" id="modal-send-req">Send Chat Request</button>`
+            }
+            <button class="btn" id="modal-direct-chat">Message</button>
+            <button class="btn" id="modal-toggle-follow">${active ? 'Following' : 'Follow'}</button>
+            <button class="btn" id="modal-toggle-block" style="color:#b43232;border-color:#e8c7c7">Block</button>
+          </div>
+          ${
+            currentUser
+              ? `<div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid #edf0ee">
+                   <button type="button" class="btn" id="modal-ws-contact" style="font-size:11px;padding:7px 10px">+ Google Contact</button>
+                   <button type="button" class="btn" id="modal-ws-calendar" style="font-size:11px;padding:7px 10px">Calendar Meetup</button>
+                   <button type="button" class="btn" id="modal-ws-task" style="font-size:11px;padding:7px 10px">Follow-up Task</button>
+                 </div>`
+              : ''
+          }
+        `
+    }
+  `);
+
+  document.getElementById('modal-edit-me')?.addEventListener('click', () => {
+    closeModal();
+    activeAccountSubtab = 'Settings';
+    void showTab('Account');
+  });
+  document.getElementById('modal-edit-my-photo')?.addEventListener('click', () => {
+    openProfilePhotoModal();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-rate-star]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!currentUser) {
+        requireSignedInModal('rate members');
+        return;
+      }
+      const score = Number(btn.dataset.rateStar || '0');
+      if (score < 1 || score > 5) return;
+      await setUserRating(currentUser.uid, p.uid, score);
+      toast(`Rated @${p.username} ${score}/5 ★`);
+      openPersonModal(p.uid);
+    });
+  });
+
+  document.getElementById('modal-toggle-follow')?.addEventListener('click', async () => {
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('follow people');
+      return;
+    }
+    await toggleFollowUser(publicProfile, p, active);
+    followingList = await fetchMyFollowing(currentUser.uid);
+    closeModal();
+    renderSearch(searchInputEl.value);
+    toast(active ? `Unfollowed @${p.username}` : `Following @${p.username}`);
+  });
+
+  document.getElementById('modal-toggle-block')?.addEventListener('click', async () => {
+    if (!currentUser) {
+      requireSignedInModal('block a user');
+      return;
+    }
+    if (blocked) {
+      await unblockUser(currentUser.uid, p.uid);
+      toast(`Unblocked @${p.username}`);
+    } else {
+      await blockUser(currentUser.uid, p);
+      if (active && publicProfile) {
+        await toggleFollowUser(publicProfile, p, true);
+      }
+      toast(`Blocked @${p.username}`);
+    }
+    blocksList = await fetchMyBlocks(currentUser.uid);
+    followingList = await fetchMyFollowing(currentUser.uid);
+    closeModal();
+    renderSearch(searchInputEl.value);
+  });
+
+  document.getElementById('modal-send-req')?.addEventListener('click', async () => {
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('send a chat request');
+      return;
+    }
+    const msgInput = document.getElementById('modal-req-msg') as HTMLInputElement | null;
+    await sendChatRequest(publicProfile, p, msgInput?.value ?? '');
+    closeModal();
+    toast(`Chat request sent to @${p.username}`);
+  });
+
+  document.getElementById('modal-cancel-req')?.addEventListener('click', async () => {
+    if (!pendingOutgoing) return;
+    await cancelChatRequest(pendingOutgoing.id);
+    closeModal();
+    toast('Outgoing request cancelled');
+  });
+
+  document.getElementById('modal-accept-req')?.addEventListener('click', async () => {
+    if (!pendingIncoming || !publicProfile || !currentUser) return;
+    const chatId = await respondToChatRequest(pendingIncoming, publicProfile, 'accepted');
+    closeModal();
+    toast('Chat request accepted');
+    if (chatId) {
+      chatsList = await fetchMyChats(currentUser.uid);
+      activeChat = chatsList.find((c) => c.id === chatId) ?? null;
+      await showTab('Chat');
+    }
+  });
+
+  document.getElementById('modal-direct-chat')?.addEventListener('click', async () => {
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('start a conversation');
+      return;
+    }
+    if (isBlockedUid(p.uid)) {
+      toast('Unblock this user first');
+      return;
+    }
+    const chatId = await startOrOpenDirectChat(publicProfile, p);
+    chatsList = await fetchMyChats(currentUser.uid);
+    const found = chatsList.find((c) => c.id === chatId) ?? null;
+    closeModal();
+    activeChat = found;
+    await showTab('Chat');
+  });
+
+  document.getElementById('modal-ws-contact')?.addEventListener('click', () => {
+    ensureWorkspaceConnected(
+      `Connect Google Workspace to save ${p.name} in your Google Contacts.`,
+      () => {
+        openWorkspaceConfirmModal({
+          title: 'Save to Google Contacts?',
+          message: `Add ${p.name} (@${p.username}) to your Google Contacts?`,
+          confirmLabel: 'Save Contact',
+          onConfirm: async () => {
+            await createContact({ givenName: p.name });
+            toast(`Saved ${p.name} to Google Contacts`);
+          },
+        });
+      }
+    );
+  });
+
+  document.getElementById('modal-ws-calendar')?.addEventListener('click', () => {
+    ensureWorkspaceConnected(
+      `Connect Google Workspace to schedule a Google Calendar meetup with ${p.name}.`,
+      () => {
+        const start = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        start.setHours(10, 0, 0, 0);
+        const end = new Date(start.getTime() + 60 * 60 * 1000);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const fmt = (d: Date) =>
+          `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        openWorkspaceConfirmModal({
+          title: 'Schedule Calendar Meetup?',
+          message: `Create a 1-hour Google Calendar event "Bitacorner Meetup with ${p.name}" tomorrow at 10:00 AM?`,
+          confirmLabel: 'Create Event',
+          onConfirm: async () => {
+            await createCalendarEvent({
+              summary: `Bitacorner Meetup with ${p.name}`,
+              description: `Scheduled with @${p.username} on Bitacorner`,
+              startLocal: fmt(start),
+              endLocal: fmt(end),
+            });
+            toast(`Meetup with ${p.name} added to Google Calendar`);
+          },
+        });
+      }
+    );
+  });
+
+  document.getElementById('modal-ws-task')?.addEventListener('click', () => {
+    ensureWorkspaceConnected(
+      `Connect Google Workspace to add a follow-up Google Task for ${p.name}.`,
+      () => {
+        openWorkspaceConfirmModal({
+          title: 'Add Follow-up Task?',
+          message: `Create a Google Task "Connect with ${p.name} (@${p.username})" in your default task list?`,
+          confirmLabel: 'Add Task',
+          onConfirm: async () => {
+            const lists = await listTaskLists();
+            if (!lists.length) {
+              throw new Error('No Google Tasks list found.');
+            }
+            await createTask(lists[0].id, {
+              title: `Connect with ${p.name} (@${p.username})`,
+              notes: p.bio ? p.bio.slice(0, 200) : 'Bitacorner member follow-up',
+            });
+            toast('Follow-up task added to Google Tasks');
+          },
+        });
+      }
+    );
+  });
+}
+
+function renderSearch(queryText = ''): void {
+  const q = queryText.trim().toLowerCase();
+  const followedSet = new Set(followingList.map((f) => f.targetUid));
+  const visible = publicProfiles
+    .filter((p) => !isBlockedUid(p.uid))
+    .filter(
+      (p) =>
+        !q ||
+        `${p.name} ${p.username} ${p.bio} ${p.category}`.toLowerCase().includes(q)
+    );
+
+  let html = '';
+  if (!q && activeSearchFilterMode) {
+    const subset =
+      activeSearchFilterMode === 'following'
+        ? visible.filter((p) => followedSet.has(p.uid))
+        : activeSearchFilterMode === 'category'
+        ? visible.filter((p) => p.category === activeCategoryFilter)
+        : visible;
+    const modeTitle =
+      activeSearchFilterMode === 'following'
+        ? 'Following Activity'
+        : activeSearchFilterMode === 'category'
+        ? activeCategoryFilter
+        : 'All Members';
+    const isMyCategory =
+      activeSearchFilterMode === 'category' &&
+      publicProfile?.category === activeCategoryFilter;
+    html = `
+      <div class="section-head">
+        <h2>${escapeHtml(modeTitle)} (${subset.length})${isMyCategory ? ' · Yours' : ''}</h2>
+        <button class="more" id="search-filter-back">← ${escapeHtml(t('allCategories'))}</button>
+      </div>
+      ${
+        subset.length
+          ? `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 12px">${subset.map(renderPersonCardHtml).join('')}</div>`
+          : `<div class="empty"><h2>No members yet</h2><p>${activeSearchFilterMode === 'following' ? 'Follow members from Search to see them here.' : `No members in ${escapeHtml(modeTitle)} yet.`}</p></div>`
+      }`;
+  } else if (!q) {
+    const displayName = privateProfile?.name || 'Your name';
+    const displayUser = privateProfile?.username || 'username';
+    const myCategory = publicProfile?.category || '';
+    const displayBio =
+      privateProfile?.bio ||
+      (currentUser
+        ? 'Add a bio in Account Settings'
+        : 'Sign in with Google to customize your profile');
+
+    html += `
+      <button class="banner" id="search-banner">
+        <span>${
+          !currentUser
+            ? 'Sign in with Google to unlock live profiles & chat.'
+            : !myCategory
+            ? `${escapeHtml(t('chooseCategoryTitle'))} — tap to choose where you belong`
+            : `Connected (${escapeHtml(LANGUAGE_LABELS[resolveLanguage()])}) · Google Drive Backup`
+        }</span>
+        <span>›</span>
+      </button>
+      <section class="member">
+        <div class="notice">${
+          currentUser
+            ? `Signed in as <b>${escapeHtml(privateProfile?.tier || 'Basic')}</b> · <b>${escapeHtml(privateProfile?.email || currentUser.email || '')}</b>`
+            : 'You’re browsing as a <b>Guest</b>. Sign in with Google to save your profile and chat.'
+        }</div>
+        <div class="profile-row">
+          ${
+            currentUser
+              ? `<button type="button" id="member-avatar-btn" class="avatar-btn" aria-label="${escapeHtml(t('profilePhoto'))}"><div class="avatar-large">${avatarHtml(displayName, getMemberPhotoUrl(currentUser.uid, publicProfile?.photoUrl))}</div></button>`
+              : `<div class="avatar-large">${avatarHtml(null)}</div>`
+          }
+          <div>
+            <div class="user-title">${escapeHtml(displayName)}</div>
+            <div class="handle">@${escapeHtml(displayUser)}${myCategory ? ` · ${escapeHtml(myCategory)}` : ''}</div>
+            ${currentUser ? `<div style="margin-top:4px">${renderPresenceHtml(publicProfile)}</div>` : ''}
+            <div class="bio">${escapeHtml(displayBio)}</div>
+          </div>
+        </div>
+        <div class="member-actions">
+          ${
+            currentUser
+              ? `<button class="btn" id="member-edit-btn">${escapeHtml(t('editProfile'))}</button>
+                 <button class="btn primary" id="member-post-btn">${escapeHtml(t('sharePost'))}</button>
+                 <button class="btn" id="member-category-btn">${myCategory ? escapeHtml(myCategory) : escapeHtml(t('primaryCategory'))}</button>
+                 <button class="btn" id="member-status-toggle">${publicProfile?.availableToTalk ? escapeHtml(t('awayStatus')) : escapeHtml(t('availableStatus'))}</button>
+                 <button class="btn" id="member-workspace-btn">Workspace</button>
+                 <button class="btn" id="member-maps-btn">Map</button>`
+              : `<button class="btn primary" id="member-signin-btn">${escapeHtml(t('signInGoogle'))}</button>
+                 <button class="btn" id="member-edit-btn">${escapeHtml(t('tabAccount'))}</button>
+                 <button class="btn" id="member-maps-btn">Map</button>`
+          }
+        </div>
+      </section>
+      <div class="ws-tabs-bar" aria-label="Google Workspace and Maps shortcuts" style="margin:0 0 12px;padding:2px 0 6px;border-bottom:0">
+        <button type="button" class="ws-service-btn" data-quick-ws="Tasks">Tasks</button>
+        <button type="button" class="ws-service-btn" data-quick-ws="Calendar">Calendar</button>
+        <button type="button" class="ws-service-btn" data-quick-ws="Sheets">Sheets</button>
+        <button type="button" class="ws-service-btn" data-quick-ws="Docs">Docs</button>
+        <button type="button" class="ws-service-btn" data-quick-ws="Meet">Meet</button>
+        <button type="button" class="ws-service-btn" data-quick-ws="Gmail">Gmail</button>
+        <button type="button" class="ws-service-btn" id="quick-maps-shortcut">Meetup Map</button>
+        <button type="button" class="ws-service-btn" id="quick-drive-shortcut">Drive Backup</button>
+      </div>
+      <div class="shareline">
+        <button type="button" id="search-invite-friends-btn" style="border:0;background:none;padding:0;font:inherit;font-weight:750;color:#327be8;cursor:pointer">${escapeHtml(t('inviteViaLink'))}</button>
+        <span class="shareicons">
+          <button data-share="Copy link" title="${escapeHtml(t('copyLink'))}">●</button>
+          <button data-share="Copy link" title="${escapeHtml(t('shareLink'))}">f</button>
+          <button data-share="Copy link" title="${escapeHtml(t('inviteFriends'))}">♥</button>
+          <button data-share="Copy link" title="${escapeHtml(t('shareLink'))}"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg></button>
+        </span>
+      </div>`;
+
+    if (!currentUser) {
+      html += `
+        <div class="empty">
+          <div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div>
+          <h2>Sign in to discover people</h2>
+          <p>Live directory profiles appear once you sign in with Google.</p>
+        </div>`;
+    } else if (!visible.length) {
+      html += `
+        <div class="empty">
+          <div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div>
+          <h2>No public profiles yet</h2>
+          <p>Your profile is live. Other members who sign in will appear here.</p>
+        </div>`;
+    } else {
+      const selectableCats = CATEGORIES.filter((c) => c !== 'Following Activity');
+      html += `
+        <div class="cat-filter-bar">
+          <select id="search-cat-select" aria-label="${escapeHtml(t('primaryCategory'))}">
+            <option value="">${escapeHtml(t('allCategories'))}</option>
+            ${
+              myCategory
+                ? `<option value="${escapeHtml(myCategory)}">${escapeHtml(t('yourCategoryTitle'))}: ${escapeHtml(myCategory)}</option>`
+                : ''
+            }
+            ${selectableCats
+              .filter((c) => c !== myCategory)
+              .map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`)
+              .join('')}
+          </select>
+        </div>`;
+
+      if (myCategory) {
+        const myCatList = visible.filter((p) => p.category === myCategory);
+        if (myCatList.length) {
+          html += `<section class="section"><div class="section-head"><h2>${escapeHtml(t('yourCategoryTitle'))} · ${escapeHtml(myCategory)}</h2><button class="more" data-cat="${escapeHtml(myCategory)}">More ›</button></div><div class="horizontal">${myCatList.slice(0, 5).map(renderPersonCardHtml).join('')}</div></section>`;
+        }
+      }
+
+      const activeMembers = visible
+        .filter((p) => p.uid !== currentUser?.uid && p.availableToTalk)
+        .sort((a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0));
+      if (activeMembers.length) {
+        html += `<section class="section"><div class="section-head"><h2>${escapeHtml(t('activeMembersTitle'))}</h2></div><div class="horizontal">${activeMembers.slice(0, 8).map(renderPersonCardHtml).join('')}</div></section>`;
+      }
+
+      const followedProfiles = visible.filter((p) => followedSet.has(p.uid));
+      if (followedProfiles.length) {
+        html += `<section class="section"><div class="section-head"><h2>Following Activity</h2><button class="more" data-cat="Following Activity">More ›</button></div><div class="horizontal">${followedProfiles.slice(0, 5).map(renderPersonCardHtml).join('')}</div></section>`;
+      }
+
+      CATEGORIES.filter((c) => c !== 'Following Activity' && c !== myCategory).forEach((cat) => {
+        const list = visible.filter((p) => p.category === cat);
+        if (!list.length) return;
+        html += `<section class="section"><div class="section-head"><h2>${escapeHtml(cat)}</h2><button class="more" data-cat="${escapeHtml(cat)}">More ›</button></div><div class="horizontal">${list.slice(0, 5).map(renderPersonCardHtml).join('')}</div></section>`;
+      });
+
+      html += `<section class="section"><div class="section-head"><h2>All Members (${visible.length})</h2>${visible.length > 10 ? '<button class="more" data-cat="__ALL__">More ›</button>' : ''}</div><div class="horizontal">${visible.slice(0, 10).map(renderPersonCardHtml).join('')}</div></section>`;
+    }
+  } else {
+    html = `<div class="section-head"><h2>${visible.length} ${visible.length === 1 ? 'person' : 'people'} found</h2></div>`;
+    if (visible.length) {
+      html += `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 12px">${visible.map(renderPersonCardHtml).join('')}</div>`;
+    } else {
+      html += `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div><h2>No people found</h2><p>Try searching another name, username or topic.</p></div>`;
+    }
+  }
+
+  const prevHorizontalScroll = Array.from(
+    contentEl.querySelectorAll<HTMLElement>('.horizontal')
+  ).map((el) => el.scrollLeft);
+  const prevScrollY = window.scrollY;
+
+  contentEl.innerHTML = html;
+  contentEl.querySelectorAll<HTMLElement>('.horizontal').forEach((el, idx) => {
+    if (prevHorizontalScroll[idx] !== undefined) {
+      el.scrollLeft = prevHorizontalScroll[idx];
+    }
+  });
+  if (prevScrollY > 0 && activeTab === 'Search') {
+    window.scrollTo(0, prevScrollY);
+  }
+  bindPersonCardEvents(contentEl);
+
+  document.getElementById('search-filter-back')?.addEventListener('click', () => {
+    activeSearchFilterMode = '';
+    activeCategoryFilter = '';
+    renderSearch(searchInputEl.value);
+  });
+
+  document.getElementById('search-banner')?.addEventListener('click', () => {
+    if (!currentUser) {
+      void handleGoogleLogin();
+    } else if (!publicProfile?.category) {
+      openPrimaryCategoryOnboardingModal(true);
+    } else {
+      activeAccountSubtab = 'GoogleDrive';
+      void showTab('Account');
+    }
+  });
+  document.getElementById('member-avatar-btn')?.addEventListener('click', () => {
+    openProfilePhotoModal();
+  });
+  document.getElementById('member-category-btn')?.addEventListener('click', () => {
+    openPrimaryCategoryOnboardingModal(false);
+  });
+  document.getElementById('search-cat-select')?.addEventListener('change', (e) => {
+    const val = (e.target as HTMLSelectElement).value;
+    if (val) {
+      activeSearchFilterMode = 'category';
+      activeCategoryFilter = val;
+      searchInputEl.value = '';
+    } else {
+      activeSearchFilterMode = '';
+      activeCategoryFilter = '';
+    }
+    renderSearch('');
+  });
+  document.getElementById('member-signin-btn')?.addEventListener('click', () => {
+    void handleGoogleLogin();
+  });
+  document.getElementById('member-edit-btn')?.addEventListener('click', () => {
+    if (!currentUser) {
+      requireSignedInModal('edit your profile');
+      return;
+    }
+    activeAccountSubtab = 'Settings';
+    void showTab('Account');
+  });
+  document.getElementById('member-post-btn')?.addEventListener('click', () => {
+    void showTab('Timeline');
+  });
+  document.getElementById('member-status-toggle')?.addEventListener('click', async () => {
+    if (!currentUser || !publicProfile || !privateProfile) return;
+    const next = !publicProfile.availableToTalk;
+    await updateMyProfiles(currentUser.uid, { availableToTalk: next });
+    privateProfile = { ...privateProfile, availableToTalk: next };
+    publicProfile = {
+      ...publicProfile,
+      availableToTalk: next,
+      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+    };
+    renderSearch(searchInputEl.value);
+    toast(next ? t('availableStatus') : t('awayStatus'));
+  });
+  document.getElementById('search-invite-friends-btn')?.addEventListener('click', () => {
+    openInviteFriendsModal();
+  });
+  document.getElementById('member-workspace-btn')?.addEventListener('click', () => {
+    activeAccountSubtab = 'Workspace';
+    void showTab('Account');
+  });
+  document.getElementById('member-maps-btn')?.addEventListener('click', () => {
+    activeAccountSubtab = 'Maps';
+    void showTab('Account');
+  });
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-quick-ws]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!currentUser) {
+        requireSignedInModal('use Google Workspace integrations');
+        return;
+      }
+      const tab = (btn.dataset.quickWs || 'Tasks') as WorkspaceServiceTab;
+      setActiveWorkspaceTab(tab);
+      activeAccountSubtab = 'Workspace';
+      void showTab('Account');
+    });
+  });
+  document.getElementById('quick-maps-shortcut')?.addEventListener('click', () => {
+    activeAccountSubtab = 'Maps';
+    void showTab('Account');
+  });
+  document.getElementById('quick-drive-shortcut')?.addEventListener('click', () => {
+    if (!currentUser) {
+      requireSignedInModal('manage Google Drive backup');
+      return;
+    }
+    activeAccountSubtab = 'GoogleDrive';
+    void showTab('Account');
+  });
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-share]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (currentUser && publicProfile) {
+        const personalUrl = buildInviteUrl(getPersonalInviteId(currentUser.uid));
+        void ensurePersonalInvitation(publicProfile).catch(() => undefined);
+        void copyOrShareInviteLink(personalUrl, publicProfile.name, true);
+        return;
+      }
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        void navigator
+          .share({
+            title: 'Bitacorner',
+            text: 'Meet people who know on Bitacorner',
+            url: window.location.href,
+          })
+          .catch(() =>
+            copyTextUniversal(window.location.href).then((ok) =>
+              toast(ok ? 'App link copied' : `Share link ready: ${window.location.hostname}`)
+            )
+          );
+        return;
+      }
+      void copyTextUniversal(window.location.href).then((ok) =>
+        toast(ok ? 'App link copied' : `Share link ready: ${window.location.hostname}`)
+      );
+    });
+  });
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cat = btn.dataset.cat ?? '';
+      if (cat === 'Following Activity') {
+        activeSearchFilterMode = 'following';
+        activeCategoryFilter = '';
+        searchInputEl.value = '';
+      } else if (cat === '__ALL__') {
+        activeSearchFilterMode = 'all';
+        activeCategoryFilter = '';
+        searchInputEl.value = '';
+      } else {
+        activeSearchFilterMode = 'category';
+        activeCategoryFilter = cat;
+        searchInputEl.value = '';
+      }
+      renderSearch('');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+}
+
+async function ensurePostEngagementsLoaded(posts: PostRecord[]): Promise<void> {
+  if (!currentUser) return;
+  const toLoad = posts
+    .filter((p) => !postEngagementRequested.has(p.id))
+    .slice(0, 10);
+  if (!toLoad.length) return;
+  toLoad.forEach((p) => postEngagementRequested.add(p.id));
+  await Promise.all(
+    toLoad.map(async (p) => {
+      try {
+        const res = await fetchPostEngagement(p.id);
+        postEngagementMap.set(p.id, {
+          likeUids: res.likes.map((l) => l.uid),
+          commentsCount: res.commentsCount,
+        });
+      } catch {
+        postEngagementRequested.delete(p.id);
+      }
+    })
+  );
+  if (activeTab === 'Timeline') {
+    renderTimelineListOnly(searchInputEl.value);
+  } else if (activeTab === 'Account' && activeAccountSubtab === 'Profile') {
+    renderProfilePostsOnly();
+  }
+}
+
+async function ensureMeetupRsvpsLoaded(meetups: MeetupRecord[]): Promise<void> {
+  if (!currentUser) return;
+  const toLoad = meetups
+    .filter((m) => !meetupRsvpsRequested.has(m.id))
+    .slice(0, 10);
+  if (!toLoad.length) return;
+  toLoad.forEach((m) => meetupRsvpsRequested.add(m.id));
+  await Promise.all(
+    toLoad.map(async (m) => {
+      try {
+        const rsvps = await fetchMeetupRsvps(m.id);
+        meetupRsvpsMap.set(m.id, rsvps);
+      } catch {
+        meetupRsvpsRequested.delete(m.id);
+      }
+    })
+  );
+  if (activeTab === 'Timeline') {
+    renderTimelineListOnly(searchInputEl.value);
+  }
+}
+
+function renderPostCardHtml(post: PostRecord, highlightNew = false): string {
+  const isMine = post.authorUid === currentUser?.uid;
+  const authorProf =
+    publicProfiles.find((p) => p.uid === post.authorUid) ??
+    (isMine ? publicProfile : null);
+  const badge = post.visibility === 'followers' ? ' · Followers only' : '';
+  const isNewPost =
+    highlightNew &&
+    !isMine &&
+    (post.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER) > timelineVisitPrevSec;
+  const hasVideo = isValidVideoStreamUrl(post.videoUrl);
+  const hasImage = !hasVideo && isValidMediaImageUrl(post.imageDataUrl);
+  const durationLabel =
+    typeof post.videoDurationSec === 'number' && post.videoDurationSec > 0
+      ? formatVideoDuration(post.videoDurationSec)
+      : '';
+  const sizeLabel =
+    typeof post.videoSize === 'number' && post.videoSize > 0
+      ? formatBytesHuman(post.videoSize)
+      : '';
+  const metaParts = [durationLabel, sizeLabel].filter(Boolean).join(' · ');
+  const eng = postEngagementMap.get(post.id);
+  const likeCount = eng?.likeUids.length ?? 0;
+  const likedByMe = Boolean(currentUser && eng?.likeUids.includes(currentUser.uid));
+  const commentsCount = eng?.commentsCount ?? 0;
+
+  return `
+    <article style="background:${isNewPost ? '#f4fbf8' : '#fff'};border:1px solid ${isNewPost ? '#90d9bc' : '#edf0ee'};border-radius:12px;padding:16px;margin-bottom:13px;box-shadow:0 2px 8px #00000006">
+      <div style="display:flex;justify-content:space-between;align-items:center;color:#26312b;font-size:13px">
+        <button type="button" data-post-author="${escapeHtml(post.authorUid)}" style="border:0;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left;display:inline-flex;align-items:center;gap:8px"><span class="avatar-inline">${avatarHtml(post.authorName, getMemberPhotoUrl(post.authorUid, authorProf?.photoUrl))}</span><span><b>${escapeHtml(post.authorName)}</b> <span class="handle-short">@${escapeHtml(post.authorUsername)}${badge}</span></span></button>
+        <span style="display:flex;align-items:center;gap:8px">
+          ${isNewPost ? '<span class="chat-unread-badge" style="height:18px;font-size:10px;padding:0 7px">New</span>' : ''}
+          ${isMine ? `<button class="more" data-edit-post="${escapeHtml(post.id)}" style="font-size:12px">Edit</button><button class="more" data-delete-post="${escapeHtml(post.id)}" style="color:#c93b3b;font-size:12px">Delete</button>` : ''}
+        </span>
+      </div>
+      ${post.text ? `<p style="margin:12px 0;font-size:14px;white-space:pre-wrap">${escapeHtml(post.text)}</p>` : ''}
+      ${
+        hasVideo && post.videoUrl
+          ? `<div class="video-post-frame">
+               <video class="video-post-player" controls playsinline preload="metadata" src="${escapeHtml(resolveVideoStreamUrl(post.videoUrl))}"></video>
+             </div>
+             ${metaParts ? `<div class="video-meta-row"><span>${escapeHtml(metaParts)}</span></div>` : ''}`
+          : ''
+      }
+      ${
+        hasImage && post.imageDataUrl
+          ? `<div class="post-image-frame">
+               <img src="${escapeHtml(post.imageDataUrl)}" alt="Post photo" loading="lazy" data-lightbox-img="${escapeHtml(post.imageDataUrl)}" data-lightbox-caption="${escapeHtml(post.authorName)} (@${escapeHtml(post.authorUsername)})">
+             </div>`
+          : ''
+      }
+      <div style="display:flex;justify-content:space-between;align-items:center;color:#7b8780;font-size:11px;margin-top:8px">
+        <span>${escapeHtml(formatTime(post.createdAt))}</span>
+      </div>
+      <div class="post-actions-bar">
+        <button type="button" class="post-action-btn ${likedByMe ? 'liked' : ''}" data-like-post="${escapeHtml(post.id)}" aria-label="Like post">${likedByMe ? '♥' : '♡'} <span>${likeCount}</span></button>
+        <button type="button" class="post-action-btn" data-comment-post="${escapeHtml(post.id)}" aria-label="Comments">💬 <span>${commentsCount}</span></button>
+        ${currentUser ? `<button type="button" class="post-action-btn" data-save-post-task="${escapeHtml(post.id)}" style="margin-left:auto">+ Save to Tasks</button>` : ''}
+      </div>
+    </article>`;
+}
+
+function getPostsListSignature(posts: PostRecord[], extraKey = ''): string {
+  const rows = posts.map((p) => {
+    const authorProf =
+      publicProfiles.find((x) => x.uid === p.authorUid) ??
+      (p.authorUid === currentUser?.uid ? publicProfile : null);
+    const photo = getMemberPhotoUrl(p.authorUid, authorProf?.photoUrl);
+    const eng = postEngagementMap.get(p.id);
+    const likedFlag = currentUser && eng?.likeUids.includes(currentUser.uid) ? 1 : 0;
+    return `${p.id}|${p.text}|${p.visibility}|${p.videoUrl ?? ''}|${p.imageDataUrl ? p.imageDataUrl.length : 0}|${p.updatedAt?.seconds ?? ''}|${photo}|${eng?.likeUids.length ?? -1}:${likedFlag}:${eng?.commentsCount ?? -1}`;
+  });
+  return `${currentUser?.uid ?? ''}|${extraKey}|${rows.join(';;')}`;
+}
+
+function hasActiveVideoPlayback(container: HTMLElement): boolean {
+  const videos = container.querySelectorAll<HTMLVideoElement>('video');
+  return Array.from(videos).some((v) => !v.paused && !v.ended && v.readyState > 1);
+}
+
+function openEditPostModal(post: PostRecord): void {
+  if (!publicProfile) return;
+  const hasVideo = isValidVideoStreamUrl(post.videoUrl);
+  const hasImage = !hasVideo && isValidMediaImageUrl(post.imageDataUrl);
+  openModal(`
+    <h2>Edit Post</h2>
+    <form id="edit-post-form" style="text-align:left;margin-top:14px">
+      <textarea id="edit-post-text" maxlength="${POST_MAX}" rows="4" placeholder="${hasVideo || hasImage ? 'Optional caption...' : ''}" style="width:100%;border:1px solid #d8dedb;border-radius:10px;padding:10px;font:inherit;margin-bottom:10px">${escapeHtml(post.text)}</textarea>
+      <select id="edit-post-vis" style="width:100%;border:1px solid #d8dedb;border-radius:10px;padding:8px 10px;font:inherit;margin-bottom:14px">
+        <option value="public" ${post.visibility === 'public' ? 'selected' : ''}>${escapeHtml(t('publicOpt'))}</option>
+        <option value="followers" ${post.visibility === 'followers' ? 'selected' : ''}>${escapeHtml(t('followersOpt'))}</option>
+      </select>
+      <button class="btn primary" type="submit" style="width:100%">Save changes</button>
+    </form>
+  `);
+  document.getElementById('edit-post-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!publicProfile) return;
+    const textEl = document.getElementById('edit-post-text') as HTMLTextAreaElement;
+    const visEl = document.getElementById('edit-post-vis') as HTMLSelectElement;
+    const clean = textEl.value.trim();
+    if (!clean && !hasVideo && !hasImage) {
+      toast('Post cannot be empty');
+      return;
+    }
+    const vis = visEl.value === 'followers' ? 'followers' : 'public';
+    await updatePost(post.id, publicProfile, clean, vis, post);
+    closeModal();
+    toast('Post updated');
+  });
+}
+
+function openPostCommentsModal(post: PostRecord): void {
+  if (!currentUser || !publicProfile) {
+    requireSignedInModal('view and reply to comments');
+    return;
+  }
+  if (activeCommentsUnsub) {
+    activeCommentsUnsub();
+    activeCommentsUnsub = null;
+  }
+  openModal(`
+    <h2 style="text-align:left">Comments</h2>
+    <div style="text-align:left;font-size:12px;color:#66746c;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(post.authorName)}: ${escapeHtml(post.text || 'Media post')}</div>
+    <div id="post-comments-list" class="comments-list">
+      <div class="empty" style="padding:18px"><p>Loading comments...</p></div>
+    </div>
+    <form id="post-comment-form" class="comment-form">
+      <input id="post-comment-input" maxlength="${COMMENT_MAX}" placeholder="Write a comment..." autocomplete="off">
+      <button type="submit" class="btn primary" style="padding:9px 14px;flex:none">Post</button>
+    </form>
+  `);
+
+  const listEl = document.getElementById('post-comments-list');
+  activeCommentsUnsub = subscribePostComments(
+    post.id,
+    (comments: PostCommentRecord[]) => {
+      const existingEng = postEngagementMap.get(post.id);
+      postEngagementMap.set(post.id, {
+        likeUids: existingEng?.likeUids ?? [],
+        commentsCount: comments.length,
+      });
+      if (activeTab === 'Timeline') {
+        renderTimelineListOnly(searchInputEl.value);
+      } else if (activeTab === 'Account' && activeAccountSubtab === 'Profile') {
+        renderProfilePostsOnly();
+      }
+      if (!listEl) return;
+      if (!comments.length) {
+        listEl.innerHTML = '<div class="empty" style="padding:18px"><p>No comments yet. Start the conversation!</p></div>';
+        return;
+      }
+      listEl.innerHTML = comments
+        .filter((c) => !isBlockedUid(c.authorUid))
+        .map((c) => {
+          const isMine = c.authorUid === currentUser?.uid;
+          return `
+            <div class="comment-item">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <b style="font-size:12px">${escapeHtml(c.authorName)} <span class="handle-short">@${escapeHtml(c.authorUsername)}</span></b>
+                <span style="display:flex;align-items:center;gap:8px">
+                  <span style="font-size:11px;color:#7a8780">${escapeHtml(formatTime(c.createdAt))}</span>
+                  ${isMine ? `<button type="button" class="more" data-delete-comment="${escapeHtml(c.id)}" style="color:#c93b3b;font-size:11px">Delete</button>` : ''}
+                </span>
+              </div>
+              <div style="font-size:13px;color:#222c27;margin-top:4px;white-space:pre-wrap">${escapeHtml(c.text)}</div>
+            </div>`;
+        })
+        .join('');
+
+      listEl.querySelectorAll<HTMLButtonElement>('[data-delete-comment]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const commentId = btn.dataset.deleteComment;
+          if (!commentId) return;
+          btn.disabled = true;
+          try {
+            await deletePostComment(post.id, commentId);
+            toast('Comment deleted');
+          } catch (err) {
+            btn.disabled = false;
+            toast(err instanceof Error ? err.message : 'Unable to delete comment');
+          }
+        });
+      });
+    },
+    () => {
+      if (listEl) {
+        listEl.innerHTML = '<div class="empty" style="padding:18px"><p>Could not load comments.</p></div>';
+      }
+    }
+  );
+
+  document.getElementById('post-comment-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!publicProfile) return;
+    const input = document.getElementById('post-comment-input') as HTMLInputElement | null;
+    const btn = document.querySelector<HTMLButtonElement>('#post-comment-form button[type="submit"]');
+    const text = input?.value.trim() ?? '';
+    if (!text) return;
+    if (btn) btn.disabled = true;
+    try {
+      await addPostComment(post, publicProfile, text);
+      if (input) input.value = '';
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not add comment');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+function bindPostCardActions(container: HTMLElement): void {
+  container.querySelectorAll<HTMLElement>('[data-post-author]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const authorUid = btn.dataset.postAuthor;
+      if (authorUid) openPersonModal(authorUid);
+    });
+  });
+  container.querySelectorAll<HTMLElement>('[data-lightbox-img]').forEach((img) => {
+    img.addEventListener('click', () => {
+      const src = img.dataset.lightboxImg;
+      if (src) openImageLightboxModal(src, img.dataset.lightboxCaption || 'Shared Photo');
+    });
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-like-post]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!currentUser || !publicProfile) {
+        requireSignedInModal('like Timeline posts');
+        return;
+      }
+      const id = btn.dataset.likePost;
+      const post = postsList.find((p) => p.id === id);
+      if (!post) return;
+      const cur = postEngagementMap.get(post.id) ?? { likeUids: [], commentsCount: 0 };
+      const currentlyLiked = cur.likeUids.includes(currentUser.uid);
+      const nextLikeUids = currentlyLiked
+        ? cur.likeUids.filter((u) => u !== currentUser?.uid)
+        : [...cur.likeUids, currentUser.uid];
+      postEngagementMap.set(post.id, { ...cur, likeUids: nextLikeUids });
+      if (activeTab === 'Timeline') renderTimelineListOnly(searchInputEl.value);
+      else if (activeTab === 'Account' && activeAccountSubtab === 'Profile') renderProfilePostsOnly();
+      try {
+        await togglePostLike(post, publicProfile, currentlyLiked);
+      } catch (err) {
+        postEngagementMap.set(post.id, cur);
+        if (activeTab === 'Timeline') renderTimelineListOnly(searchInputEl.value);
+        else if (activeTab === 'Account' && activeAccountSubtab === 'Profile') renderProfilePostsOnly();
+        toast(err instanceof Error ? err.message : 'Could not update like');
+      }
+    });
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-comment-post]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.commentPost;
+      const post = postsList.find((p) => p.id === id);
+      if (post) openPostCommentsModal(post);
+    });
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-edit-post]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.editPost;
+      const post = postsList.find((p) => p.id === id);
+      if (post) openEditPostModal(post);
+    });
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-delete-post]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.deletePost;
+      if (!id) return;
+      const post = postsList.find((p) => p.id === id);
+      const serverVideoId = extractServerVideoId(post?.videoUrl);
+      await deletePost(id, currentUser?.uid);
+      if (serverVideoId) {
+        void deleteServerVideoById(serverVideoId);
+      }
+      toast('Post deleted');
+    });
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-save-post-task]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.savePostTask;
+      const post = postsList.find((p) => p.id === id);
+      if (!post) return;
+      const taskTitle = (post.text || `Post by @${post.authorUsername}`).slice(0, 120);
+      ensureWorkspaceConnected(
+        'Connect Google Workspace to save Timeline posts to Google Tasks.',
+        () => {
+          openWorkspaceConfirmModal({
+            title: 'Save Post to Google Tasks?',
+            message: `Save "${taskTitle}" to your default Google Tasks list?`,
+            confirmLabel: 'Save Task',
+            onConfirm: async () => {
+              const lists = await listTaskLists();
+              if (!lists.length) {
+                throw new Error('No Google Tasks list found.');
+              }
+              await createTask(lists[0].id, {
+                title: taskTitle,
+                notes: `Saved from @${post.authorUsername} on Bitacorner`,
+              });
+              toast('Saved to Google Tasks');
+            },
+          });
+        }
+      );
+    });
+  });
+}
+
+function getVisibleMeetups(): MeetupRecord[] {
+  return meetupsList.filter((m) => {
+    if (isBlockedUid(m.hostUid)) return false;
+    if (m.visibility === 'public') return true;
+    if (!currentUser) return false;
+    if (m.hostUid === currentUser.uid) return true;
+    return followingList.some((f) => f.targetUid === m.hostUid);
+  });
+}
+
+function formatMeetupDateTime(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function renderMeetupCardHtml(meetup: MeetupRecord): string {
+  const isMine = meetup.hostUid === currentUser?.uid;
+  const hostProf =
+    publicProfiles.find((p) => p.uid === meetup.hostUid) ??
+    (isMine ? publicProfile : null);
+  const rsvps = meetupRsvpsMap.get(meetup.id) ?? [];
+  const goingCount = rsvps.filter((r) => r.status === 'going').length;
+  const interestedCount = rsvps.filter((r) => r.status === 'interested').length;
+  const myRsvp = currentUser ? rsvps.find((r) => r.uid === currentUser?.uid)?.status : undefined;
+  const hasMeetUri = Boolean(meetup.meetUri && MEETUP_URL_REGEX.test(meetup.meetUri));
+  const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${meetup.lat},${meetup.lng}`)}`;
+
+  return `
+    <article class="meetup-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+        <span class="meetup-badge">Meetup Event${meetup.visibility === 'followers' ? ' · Followers' : ''}</span>
+        ${isMine ? `<button type="button" class="more" data-meetup-delete="${escapeHtml(meetup.id)}" style="color:#c93b3b;font-size:12px">Delete</button>` : ''}
+      </div>
+      <h3 style="margin:0 0 6px;font-size:16px">${escapeHtml(meetup.title)}</h3>
+      <button type="button" data-meetup-host="${escapeHtml(meetup.hostUid)}" style="border:0;background:none;padding:0;font:inherit;font-size:12px;color:#4a5850;cursor:pointer;display:inline-flex;align-items:center;gap:6px;margin-bottom:8px">
+        <span class="avatar-inline">${avatarHtml(meetup.hostName, getMemberPhotoUrl(meetup.hostUid, hostProf?.photoUrl))}</span>
+        <span>Hosted by <b>${escapeHtml(meetup.hostName)}</b> @${escapeHtml(meetup.hostUsername)}</span>
+      </button>
+      ${meetup.description ? `<p style="margin:0 0 8px;font-size:13px;color:#27332d;white-space:pre-wrap">${escapeHtml(meetup.description)}</p>` : ''}
+      <div class="meetup-meta">
+        <div><b>When:</b> ${escapeHtml(formatMeetupDateTime(meetup.startsAtIso))}</div>
+        <div><b>Where:</b> ${escapeHtml(meetup.locationName)}${meetup.locationAddress ? ` — ${escapeHtml(meetup.locationAddress)}` : ''}</div>
+        <div><b>RSVPs:</b> ${goingCount} going · ${interestedCount} interested</div>
+      </div>
+      <div class="meetup-actions">
+        <button type="button" class="btn ${myRsvp === 'going' ? 'primary' : ''}" data-meetup-rsvp="going" data-meetup-id="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">Going (${goingCount})</button>
+        <button type="button" class="btn ${myRsvp === 'interested' ? 'primary' : ''}" data-meetup-rsvp="interested" data-meetup-id="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">Interested (${interestedCount})</button>
+        <a class="btn" href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer" style="padding:6px 11px;font-size:12px;text-decoration:none">Open Map</a>
+        ${
+          hasMeetUri && meetup.meetUri
+            ? `<a class="btn" href="${escapeHtml(meetup.meetUri)}" target="_blank" rel="noopener noreferrer" style="padding:6px 11px;font-size:12px;text-decoration:none">Join Meet</a>`
+            : isMine
+            ? `<button type="button" class="btn" data-meetup-add-meet="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">+ Meet Link</button>`
+            : ''
+        }
+        <button type="button" class="btn" data-meetup-calendar="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">+ Google Calendar</button>
+      </div>
+    </article>`;
+}
+
+function bindMeetupCardActions(container: HTMLElement): void {
+  container.querySelectorAll<HTMLElement>('[data-meetup-host]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const uid = btn.dataset.meetupHost;
+      if (uid) openPersonModal(uid);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-meetup-rsvp]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!currentUser || !publicProfile) {
+        requireSignedInModal('RSVP to meetups');
+        return;
+      }
+      const meetupId = btn.dataset.meetupId;
+      const status = btn.dataset.meetupRsvp as 'going' | 'interested' | undefined;
+      if (!meetupId || !status) return;
+      const curList = meetupRsvpsMap.get(meetupId) ?? [];
+      const existing = curList.find((r) => r.uid === currentUser?.uid);
+      const nextList = existing?.status === status
+        ? curList.filter((r) => r.uid !== currentUser?.uid)
+        : [
+            ...curList.filter((r) => r.uid !== currentUser?.uid),
+            {
+              meetupId,
+              uid: currentUser.uid,
+              name: publicProfile.name,
+              username: publicProfile.username,
+              status,
+            },
+          ];
+      meetupRsvpsMap.set(meetupId, nextList);
+      renderTimelineListOnly(searchInputEl.value);
+      try {
+        if (existing?.status === status) {
+          await removeMeetupRsvp(meetupId, currentUser.uid);
+          toast('RSVP removed');
+        } else {
+          await upsertMeetupRsvp(meetupId, publicProfile, status);
+          toast(status === 'going' ? 'Marked Going' : 'Marked Interested');
+        }
+      } catch (err) {
+        meetupRsvpsMap.set(meetupId, curList);
+        renderTimelineListOnly(searchInputEl.value);
+        toast(err instanceof Error ? err.message : 'Unable to save RSVP');
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-meetup-add-meet]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const meetupId = btn.dataset.meetupAddMeet;
+      const meetup = meetupsList.find((m) => m.id === meetupId);
+      if (!meetup) return;
+      ensureWorkspaceConnected(
+        'Connect Google Workspace to attach a Google Meet room to this meetup.',
+        () => {
+          openWorkspaceConfirmModal({
+            title: 'Create & Attach Google Meet?',
+            message: `Create a Google Meet link and attach it to "${meetup.title}"?`,
+            confirmLabel: 'Create & Attach',
+            onConfirm: async () => {
+              const space = await createMeetSpace();
+              if (!space.meetingUri) {
+                throw new Error('Google Meet did not return a meeting URL.');
+              }
+              await updateMeetupMeetUri(meetup.id, space.meetingUri);
+              toast('Google Meet link added to meetup');
+            },
+          });
+        }
+      );
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-meetup-calendar]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const meetupId = btn.dataset.meetupCalendar;
+      const meetup = meetupsList.find((m) => m.id === meetupId);
+      if (!meetup) return;
+      ensureWorkspaceConnected(
+        'Connect Google Workspace to add this meetup to your Google Calendar.',
+        () => {
+          openWorkspaceConfirmModal({
+            title: 'Add to Google Calendar?',
+            message: `Add "${meetup.title}" at ${meetup.locationName} to your primary Google Calendar?`,
+            confirmLabel: 'Add Event',
+            onConfirm: async () => {
+              const startMs = Date.parse(meetup.startsAtIso);
+              const validStart = Number.isFinite(startMs) ? startMs : Date.now() + 3600_000;
+              const endMs = validStart + 3600_000;
+              await createCalendarEvent({
+                summary: meetup.title,
+                location: meetup.locationAddress
+                  ? `${meetup.locationName} (${meetup.locationAddress})`
+                  : meetup.locationName,
+                description: [
+                  meetup.description,
+                  meetup.meetUri ? `Google Meet: ${meetup.meetUri}` : '',
+                  `Hosted by @${meetup.hostUsername} on Bitacorner`,
+                ]
+                  .filter(Boolean)
+                  .join('\n\n'),
+                startLocal: new Date(validStart).toISOString(),
+                endLocal: new Date(endMs).toISOString(),
+              });
+              toast('Added to Google Calendar');
+            },
+          });
+        }
+      );
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-meetup-delete]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const meetupId = btn.dataset.meetupDelete;
+      if (!meetupId) return;
+      try {
+        await deleteMeetup(meetupId);
+        toast('Meetup deleted');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Unable to delete meetup');
+      }
+    });
+  });
+}
+
+function openHostMeetupModal(): void {
+  if (!currentUser || !publicProfile) {
+    requireSignedInModal('host a meetup event');
+    return;
+  }
+  const tomorrow = new Date(Date.now() + 24 * 3600_000);
+  tomorrow.setHours(18, 0, 0, 0);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const defaultLocal = `${tomorrow.getFullYear()}-${pad2(tomorrow.getMonth() + 1)}-${pad2(tomorrow.getDate())}T${pad2(tomorrow.getHours())}:00`;
+
+  let selectedPlace: SelectedMapPlace | null = null;
+  openModal(`
+    <h2>Host Meetup Event</h2>
+    <p>Pin a Google Maps venue and invite your Bitacorner community.</p>
+    <form id="host-meetup-form" style="text-align:left;margin-top:12px">
+      <input id="meetup-title-input" maxlength="${MEETUP_TITLE_MAX}" placeholder="Meetup title (e.g. Kampala Founders Coffee)" required style="width:100%;border:1px solid #d8dedb;border-radius:10px;padding:10px;font:inherit;margin-bottom:8px">
+      <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <input id="meetup-start-input" type="datetime-local" value="${defaultLocal}" required style="flex:1;min-width:170px;border:1px solid #d8dedb;border-radius:10px;padding:8px 10px;font:inherit">
+        <select id="meetup-vis-select" aria-label="Meetup visibility" style="border:1px solid #d8dedb;border-radius:10px;padding:8px 10px;font:inherit;background:#fff">
+          <option value="public">${escapeHtml(t('publicOpt'))}</option>
+          <option value="followers">${escapeHtml(t('followersOpt'))}</option>
+        </select>
+      </div>
+      <textarea id="meetup-desc-input" maxlength="${MEETUP_DESC_MAX}" rows="2" placeholder="Optional details, agenda, or dress code..." style="width:100%;border:1px solid #d8dedb;border-radius:10px;padding:10px;font:inherit;margin-bottom:8px"></textarea>
+      <div id="meetup-modal-ac-host" style="margin-bottom:8px"></div>
+      <div id="meetup-modal-map" style="height:200px;width:100%;border-radius:12px;overflow:hidden;border:1px solid #e2e7e4;background:#eef3f0"></div>
+      <div id="meetup-place-preview" style="font-size:12px;color:#5c6a63;margin:8px 0 12px">Search and select a meetup venue above.</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn" id="meetup-cancel-btn">Cancel</button>
+        <button type="submit" class="btn primary" id="meetup-create-btn">Publish Meetup</button>
+      </div>
+    </form>
+  `);
+
+  document.getElementById('meetup-cancel-btn')?.addEventListener('click', closeModal);
+
+  const mapContainer = document.getElementById('meetup-modal-map');
+  const acHost = document.getElementById('meetup-modal-ac-host');
+  const previewEl = document.getElementById('meetup-place-preview');
+  if (mapContainer && acHost) {
+    void mountInteractiveMap({
+      mapContainer,
+      autocompleteHost: acHost,
+      onPlaceSelected: (place) => {
+        selectedPlace = place;
+        if (previewEl) {
+          previewEl.textContent = place.formattedAddress
+            ? `${place.displayName} — ${place.formattedAddress}`
+            : place.displayName;
+        }
+      },
+      onQuotaOrError: (msg) => {
+        if (previewEl) previewEl.textContent = msg;
+      },
+    }).catch((err) => {
+      if (previewEl) {
+        previewEl.textContent = err instanceof Error ? err.message : 'Unable to load interactive map.';
+      }
+    });
+  }
+
+  document.getElementById('host-meetup-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!publicProfile) return;
+    const titleEl = document.getElementById('meetup-title-input') as HTMLInputElement;
+    const startEl = document.getElementById('meetup-start-input') as HTMLInputElement;
+    const visEl = document.getElementById('meetup-vis-select') as HTMLSelectElement;
+    const descEl = document.getElementById('meetup-desc-input') as HTMLTextAreaElement;
+    const createBtn = document.getElementById('meetup-create-btn') as HTMLButtonElement | null;
+
+    if (!selectedPlace) {
+      toast('Search and select a Google Maps venue first');
+      return;
+    }
+    const startDate = new Date(startEl.value);
+    if (Number.isNaN(startDate.getTime())) {
+      toast('Enter a valid date and time');
+      return;
+    }
+
+    if (createBtn) createBtn.disabled = true;
+    try {
+      await createMeetup(publicProfile, {
+        title: titleEl.value.trim(),
+        description: descEl.value.trim(),
+        startsAtIso: startDate.toISOString(),
+        locationName: selectedPlace.displayName,
+        locationAddress: selectedPlace.formattedAddress,
+        lat: selectedPlace.lat,
+        lng: selectedPlace.lng,
+        visibility: visEl.value === 'followers' ? 'followers' : 'public',
+      });
+      closeModal();
+      activeFeedFilter = 'meetups';
+      if (activeTab === 'Timeline') {
+        void renderTimeline(searchInputEl.value, true);
+      }
+      toast('Meetup event published!');
+    } catch (err) {
+      if (createBtn) createBtn.disabled = false;
+      toast(err instanceof Error ? err.message : 'Could not publish meetup');
+    }
+  });
+}
+
+function getTimelineCounts(): { all: number; pub: number; fol: number; mine: number; meetups: number } {
+  const visible = postsList.filter((p) => !isBlockedUid(p.authorUid));
+  const visibleMeetups = getVisibleMeetups();
+  return {
+    all: visible.length,
+    pub: visible.filter((p) => p.visibility === 'public').length,
+    fol: visible.filter((p) => p.visibility === 'followers').length,
+    mine: visible.filter((p) => p.authorUid === currentUser?.uid).length,
+    meetups: visibleMeetups.length,
+  };
+}
+
+function updateTimelineFilterLabels(): void {
+  const counts = getTimelineCounts();
+  const labels: Record<'all' | 'public' | 'followers' | 'mine' | 'meetups', string> = {
+    all: `All (${counts.all})`,
+    public: `${t('publicOpt')} (${counts.pub})`,
+    followers: `${t('followersOpt')} (${counts.fol})`,
+    mine: `Mine (${counts.mine})`,
+    meetups: `Meetups (${counts.meetups})`,
+  };
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-feed-filter]').forEach((btn) => {
+    const key = btn.dataset.feedFilter as keyof typeof labels | undefined;
+    if (key && labels[key]) btn.textContent = labels[key];
+  });
+}
+
+function getMeetupsSignature(meetups: MeetupRecord[]): string {
+  return meetups
+    .map((m) => {
+      const rsvps = meetupRsvpsMap.get(m.id) ?? [];
+      const myStatus = currentUser ? rsvps.find((r) => r.uid === currentUser?.uid)?.status ?? '' : '';
+      return `${m.id}|${m.title}|${m.startsAtIso}|${m.meetUri ?? ''}|${rsvps.length}:${myStatus}`;
+    })
+    .join(';;');
+}
+
+function renderTimelineListOnly(queryText = ''): void {
+  const listEl = document.getElementById('timeline-feed-list');
+  if (!listEl) return;
+  updateTimelineFilterLabels();
+  if (activeTab === 'Timeline') markTimelineSeen();
+  const q = queryText.trim().toLowerCase();
+
+  const filteredMeetups = getVisibleMeetups().filter(
+    (m) =>
+      !q ||
+      `${m.title} ${m.description} ${m.locationName} ${m.hostName} ${m.hostUsername}`
+        .toLowerCase()
+        .includes(q)
+  );
+
+  const filtered =
+    activeFeedFilter === 'meetups'
+      ? []
+      : postsList
+          .filter((p) => !isBlockedUid(p.authorUid))
+          .filter((p) => {
+            if (activeFeedFilter === 'public') return p.visibility === 'public';
+            if (activeFeedFilter === 'followers') return p.visibility === 'followers';
+            if (activeFeedFilter === 'mine') return p.authorUid === currentUser?.uid;
+            return true;
+          })
+          .filter((p) => !q || `${p.authorName} ${p.authorUsername} ${p.text}`.toLowerCase().includes(q));
+
+  void ensurePostEngagementsLoaded(filtered);
+  if (activeFeedFilter === 'meetups' || activeFeedFilter === 'all') {
+    void ensureMeetupRsvpsLoaded(filteredMeetups);
+  }
+
+  const showMeetupsHere = activeFeedFilter === 'meetups' || (activeFeedFilter === 'all' && filteredMeetups.length > 0);
+  const meetupsSig = showMeetupsHere ? getMeetupsSignature(filteredMeetups) : '';
+  const nextSig = `${getPostsListSignature(filtered, `${activeFeedFilter}:${q}:${timelineVisitPrevSec}`)}::M:${meetupsSig}`;
+  if (listEl.dataset.sig === nextSig) return;
+  if (hasActiveVideoPlayback(listEl)) return;
+  listEl.dataset.sig = nextSig;
+
+  if (activeFeedFilter === 'meetups') {
+    listEl.innerHTML = filteredMeetups.length
+      ? filteredMeetups.map((m) => renderMeetupCardHtml(m)).join('')
+      : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></div><h2>${currentUser ? 'No meetup events yet' : 'Sign in to view Meetups'}</h2><p>${currentUser ? 'Tap + Meetup to pin a Google Maps venue and invite friends.' : 'Meetup events load after signing in with Google.'}</p></div>`;
+    bindMeetupCardActions(listEl);
+    return;
+  }
+
+  const meetupsHtml = showMeetupsHere
+    ? filteredMeetups.slice(0, 3).map((m) => renderMeetupCardHtml(m)).join('')
+    : '';
+  const postsHtml = filtered.map((p) => renderPostCardHtml(p, true)).join('');
+
+  listEl.innerHTML =
+    meetupsHtml || postsHtml
+      ? `${meetupsHtml}${postsHtml}`
+      : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h10M7 17h6"/></svg></div><h2>${currentUser ? 'No posts yet' : 'Sign in to view Timeline'}</h2><p>${currentUser ? 'Share a public or followers-only update, photo, or video.' : 'Timeline posts load after signing in with Google.'}</p></div>`;
+
+  bindMeetupCardActions(listEl);
+  bindPostCardActions(listEl);
+}
+
+async function renderTimeline(queryText = '', skipFetch = false): Promise<void> {
+  if (currentUser && !skipFetch) {
+    followerPostsCache = await fetchFollowerFeedPosts(currentUser.uid, followingList);
+    rebuildMergedPosts();
+  }
+  const counts = getTimelineCounts();
+
+  contentEl.innerHTML = `
+    <h2 style="font-size:19px;margin:2px 0 14px;display:flex;align-items:center;justify-content:space-between;gap:8px">${escapeHtml(t('timelineTitle'))}
+      <span style="display:flex;align-items:center;gap:8px">
+        <button type="button" class="btn" id="timeline-host-meetup-btn" style="padding:6px 11px;font-size:12px">+ Meetup</button>
+        <button class="icon-btn" id="timeline-refresh" aria-label="Refresh">
+          <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </span>
+    </h2>
+    <div class="profile-tabs" style="margin-bottom:14px;gap:14px;flex-wrap:wrap">
+      <button class="${activeFeedFilter === 'all' ? 'selected' : ''}" data-feed-filter="all">All (${counts.all})</button>
+      <button class="${activeFeedFilter === 'public' ? 'selected' : ''}" data-feed-filter="public">${escapeHtml(t('publicOpt'))} (${counts.pub})</button>
+      <button class="${activeFeedFilter === 'followers' ? 'selected' : ''}" data-feed-filter="followers">${escapeHtml(t('followersOpt'))} (${counts.fol})</button>
+      <button class="${activeFeedFilter === 'mine' ? 'selected' : ''}" data-feed-filter="mine">Mine (${counts.mine})</button>
+      <button class="${activeFeedFilter === 'meetups' ? 'selected' : ''}" data-feed-filter="meetups">Meetups (${counts.meetups})</button>
+    </div>
+    <form id="post-form" style="margin-bottom:16px">
+      <input id="post-input" placeholder="${currentUser ? escapeHtml(t('postPlaceholder')) : 'Sign in with Google to post...'}" maxlength="${POST_MAX}" style="width:100%;border:0;border-radius:13px;background:#f0f2f1;padding:14px;font:inherit;outline:0">
+      <input id="post-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
+      <input id="post-video-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp,video/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
+      <div id="post-photo-selected" style="display:none"></div>
+      <div id="post-video-selected" style="display:none"></div>
+      <div id="post-video-progress" style="display:none;margin-top:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#26312b">
+          <span id="post-video-progress-label">${escapeHtml(t('uploadingVideo'))}</span>
+          <button type="button" class="more" id="post-video-cancel-btn" style="color:#c93b3b;font-size:12px">${escapeHtml(t('cancelUploadBtn'))}</button>
+        </div>
+        <div class="video-progress-track"><div id="post-video-progress-fill" class="video-progress-fill"></div></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <select id="post-visibility" aria-label="Post visibility" style="border:1px solid #d8dedb;border-radius:9px;padding:6px 10px;background:#fff;font:inherit;font-size:12px">
+            <option value="public">${escapeHtml(t('publicOpt'))}</option>
+            <option value="followers">${escapeHtml(t('followersOpt'))}</option>
+          </select>
+          <label for="post-photo-input" class="btn" id="post-photo-pick-btn" style="padding:6px 11px;font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+            <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            Photo
+          </label>
+          <label for="post-video-input" class="btn" id="post-video-pick-btn" style="padding:6px 11px;font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+            <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            ${escapeHtml(t('addVideoBtn'))}
+          </label>
+        </div>
+        <button class="btn primary" id="post-submit-btn" type="submit">${escapeHtml(t('postButton'))}</button>
+      </div>
+      <div style="font-size:11px;color:#78847d;margin-top:5px">${escapeHtml(t('videoLimitBadge'))}</div>
+    </form>
+    <div id="timeline-feed-list"></div>`;
+
+  renderTimelineListOnly(queryText);
+
+  let selectedPhotoDataUrl: string | null = null;
+  let selectedVideo: ProbedVideoInfo | null = null;
+  let selectedPreviewUrl: string | null = null;
+  let activeUploadController: AbortController | null = null;
+
+  const photoInputEl = document.getElementById('post-photo-input') as HTMLInputElement | null;
+  const photoSelectedEl = document.getElementById('post-photo-selected');
+  const videoInputEl = document.getElementById('post-video-input') as HTMLInputElement | null;
+  const videoSelectedEl = document.getElementById('post-video-selected');
+  const videoProgressEl = document.getElementById('post-video-progress');
+  const videoProgressLabelEl = document.getElementById('post-video-progress-label');
+  const videoProgressFillEl = document.getElementById('post-video-progress-fill');
+  const submitBtn = document.getElementById('post-submit-btn') as HTMLButtonElement | null;
+  const videoPickLabel = document.getElementById('post-video-pick-btn');
+  const photoPickLabel = document.getElementById('post-photo-pick-btn');
+
+  const clearSelectedPhoto = () => {
+    selectedPhotoDataUrl = null;
+    if (photoInputEl) photoInputEl.value = '';
+    if (photoSelectedEl) {
+      photoSelectedEl.style.display = 'none';
+      photoSelectedEl.innerHTML = '';
+    }
+  };
+
+  const clearSelectedVideo = () => {
+    selectedVideo = null;
+    if (selectedPreviewUrl) {
+      URL.revokeObjectURL(selectedPreviewUrl);
+      selectedPreviewUrl = null;
+    }
+    if (videoInputEl) videoInputEl.value = '';
+    if (videoSelectedEl) {
+      videoSelectedEl.style.display = 'none';
+      videoSelectedEl.innerHTML = '';
+    }
+  };
+
+  photoInputEl?.addEventListener('change', async () => {
+    const file = photoInputEl.files?.[0];
+    if (!file) return;
+    if (!currentUser || !publicProfile) {
+      photoInputEl.value = '';
+      requireSignedInModal('attach a photo');
+      return;
+    }
+    try {
+      const dataUrl = await compressMediaImageFile(file);
+      clearSelectedVideo();
+      selectedPhotoDataUrl = dataUrl;
+      if (photoSelectedEl) {
+        photoSelectedEl.style.display = 'block';
+        photoSelectedEl.innerHTML = `
+          <div class="video-picker-chip">
+            <div style="font-weight:750;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:250px">${escapeHtml(file.name)}</div>
+            <button type="button" class="more" id="post-photo-remove-btn" style="color:#c93b3b;font-size:12px;flex:none">Remove</button>
+          </div>
+          <img class="post-image-preview" src="${escapeHtml(dataUrl)}" alt="Photo preview">`;
+        document.getElementById('post-photo-remove-btn')?.addEventListener('click', clearSelectedPhoto);
+      }
+    } catch (err) {
+      clearSelectedPhoto();
+      toast(err instanceof Error ? err.message : 'Unable to attach photo');
+    }
+  });
+
+  videoInputEl?.addEventListener('change', async () => {
+    const file = videoInputEl.files?.[0];
+    if (!file) return;
+    if (!currentUser || !publicProfile) {
+      videoInputEl.value = '';
+      requireSignedInModal('upload a video');
+      return;
+    }
+    try {
+      const probed = await validateAndProbeVideo(file);
+      clearSelectedPhoto();
+      clearSelectedVideo();
+      selectedVideo = probed;
+      selectedPreviewUrl = URL.createObjectURL(file);
+      const durText = probed.durationSec > 0 ? ` · ${formatVideoDuration(probed.durationSec)}` : '';
+      if (videoSelectedEl) {
+        videoSelectedEl.style.display = 'block';
+        videoSelectedEl.innerHTML = `
+          <div class="video-picker-chip">
+            <div style="min-width:0">
+              <div style="font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:250px">${escapeHtml(file.name)}</div>
+              <div style="color:#65726b;font-size:11px">${escapeHtml(formatBytesHuman(file.size))}${escapeHtml(durText)}</div>
+            </div>
+            <button type="button" class="more" id="post-video-remove-btn" style="color:#c93b3b;font-size:12px;flex:none">${escapeHtml(t('removeVideoBtn'))}</button>
+          </div>
+          <div class="video-post-frame" style="margin-top:6px">
+            <video class="video-post-player" style="max-height:240px" controls muted playsinline preload="metadata" src="${escapeHtml(selectedPreviewUrl)}"></video>
+          </div>`;
+        document.getElementById('post-video-remove-btn')?.addEventListener('click', clearSelectedVideo);
+      }
+    } catch (err) {
+      clearSelectedVideo();
+      toast(err instanceof Error ? err.message : t('videoTooLargeOrLong'));
+    }
+  });
+
+  document.getElementById('post-video-cancel-btn')?.addEventListener('click', () => {
+    activeUploadController?.abort();
+  });
+
+  document.getElementById('timeline-host-meetup-btn')?.addEventListener('click', () => {
+    openHostMeetupModal();
+  });
+
+  document.getElementById('timeline-refresh')?.addEventListener('click', () => {
+    void renderTimeline(searchInputEl.value);
+  });
+
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-feed-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeFeedFilter = (btn.dataset.feedFilter as typeof activeFeedFilter) || 'all';
+      contentEl.querySelectorAll<HTMLButtonElement>('[data-feed-filter]').forEach((b) => {
+        b.classList.toggle('selected', b.dataset.feedFilter === activeFeedFilter);
+      });
+      renderTimelineListOnly(searchInputEl.value);
+    });
+  });
+
+  document.getElementById('post-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('publish a post');
+      return;
+    }
+    const input = document.getElementById('post-input') as HTMLInputElement;
+    const visSelect = document.getElementById('post-visibility') as HTMLSelectElement;
+    const text = input.value.trim();
+    if (!text && !selectedVideo && !selectedPhotoDataUrl) {
+      toast('Write something or attach a photo or video first');
+      return;
+    }
+
+    const visibility = visSelect.value === 'followers' ? 'followers' : 'public';
+    if (submitBtn) submitBtn.disabled = true;
+    if (videoPickLabel) videoPickLabel.style.pointerEvents = 'none';
+    if (photoPickLabel) photoPickLabel.style.pointerEvents = 'none';
+
+    try {
+      if (selectedVideo) {
+        activeUploadController = new AbortController();
+        if (videoProgressEl) videoProgressEl.style.display = 'block';
+        if (videoProgressFillEl) videoProgressFillEl.style.width = '0%';
+        if (videoProgressLabelEl) {
+          videoProgressLabelEl.textContent = `${t('uploadingVideo')} 0% (0 B / ${formatBytesHuman(selectedVideo.file.size)})`;
+        }
+
+        const uploaded = await uploadVideoChunked(selectedVideo, {
+          signal: activeUploadController.signal,
+          onProgress: ({ uploadedBytes, totalBytes, percent }) => {
+            if (videoProgressFillEl) videoProgressFillEl.style.width = `${percent}%`;
+            if (videoProgressLabelEl) {
+              videoProgressLabelEl.textContent = `${t('uploadingVideo')} ${percent}% (${formatBytesHuman(uploadedBytes)} / ${formatBytesHuman(totalBytes)})`;
+            }
+          },
+        });
+
+        await createPost(publicProfile, text, visibility, {
+          videoUrl: uploaded.streamUrl,
+          videoMime: uploaded.mimeType,
+          videoSize: uploaded.size,
+          videoDurationSec: uploaded.durationSec,
+        });
+        input.value = '';
+        clearSelectedVideo();
+        toast(t('videoReadyToast'));
+      } else if (selectedPhotoDataUrl) {
+        await createPost(publicProfile, text, visibility, null, selectedPhotoDataUrl);
+        input.value = '';
+        clearSelectedPhoto();
+        toast(visibility === 'followers' ? 'Followers-only photo published' : 'Photo post published');
+      } else {
+        await createPost(publicProfile, text, visibility);
+        input.value = '';
+        toast(visibility === 'followers' ? 'Followers-only post published' : 'Post published');
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        toast(t('videoUploadCancelled'));
+      } else {
+        console.error('Post/media publish error:', err);
+        toast(err instanceof Error ? err.message : 'Could not publish post');
+      }
+    } finally {
+      activeUploadController = null;
+      if (videoProgressEl) videoProgressEl.style.display = 'none';
+      if (submitBtn) submitBtn.disabled = false;
+      if (videoPickLabel) videoPickLabel.style.pointerEvents = '';
+      if (photoPickLabel) photoPickLabel.style.pointerEvents = '';
+    }
+  });
+}
+
+function openCreateGroupModal(): void {
+  if (!currentUser || !publicProfile) {
+    requireSignedInModal('create a group chat');
+    return;
+  }
+  const candidates = publicProfiles.filter(
+    (p) => p.uid !== currentUser?.uid && !isBlockedUid(p.uid)
+  );
+  if (!candidates.length) {
+    toast('No other members available to add yet');
+    return;
+  }
+
+  openModal(`
+    <h2>${escapeHtml(t('newGroup'))}</h2>
+    <p>Create a persistent group chat (up to 20 members).</p>
+    <form id="group-create-form" style="text-align:left;margin-top:14px">
+      <input id="group-title-input" maxlength="60" placeholder="Group name (e.g. Design Guild)" required style="width:100%;padding:10px 12px;border:1px solid #d8dedb;border-radius:10px;font:inherit;margin-bottom:12px">
+      <div style="max-height:200px;overflow:auto;border:1px solid #edf0ee;border-radius:10px;padding:8px">
+        ${candidates
+          .map(
+            (c) => `
+            <label style="display:flex;align-items:center;gap:8px;padding:6px 4px;font-size:13px;cursor:pointer">
+              <input type="checkbox" name="group-member" value="${escapeHtml(c.uid)}">
+              <span><b>${escapeHtml(c.name)}</b> <span class="handle-short">@${escapeHtml(c.username)}</span></span>
+            </label>`
+          )
+          .join('')}
+      </div>
+      <button class="btn primary" type="submit" style="width:100%;margin-top:14px">Create Group Chat</button>
+    </form>
+  `);
+
+  document.getElementById('group-create-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!publicProfile || !currentUser) return;
+    const titleInput = document.getElementById('group-title-input') as HTMLInputElement;
+    const selectedUids = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[name="group-member"]:checked')
+    ).map((el) => el.value);
+
+    const members = candidates.filter((c) => selectedUids.includes(c.uid)).slice(0, 19);
+    if (!members.length) {
+      toast('Select at least one member');
+      return;
+    }
+    const chatId = await createGroupChat(publicProfile, titleInput.value, members);
+    chatsList = await fetchMyChats(currentUser.uid);
+    activeChat = chatsList.find((c) => c.id === chatId) ?? null;
+    closeModal();
+    await renderMessages();
+    toast('Group chat created');
+  });
+}
+
+function getChatDisplayTitle(chat: ChatRecord): string {
+  if (chat.isGroup) return chat.title;
+  if (chat.title && chat.title.includes(' & ') && privateProfile?.name) {
+    const parts = chat.title.split(' & ');
+    if (parts.length === 2) {
+      return parts[0] === privateProfile.name ? parts[1] : parts[0];
+    }
+  }
+  return chat.title || 'Conversation';
+}
+
+function renderChatMessageContentHtml(text: string, imageDataUrl?: string): string {
+  const parts: string[] = [];
+  if (isValidMediaImageUrl(imageDataUrl)) {
+    parts.push(
+      `<img class="chat-photo" src="${escapeHtml(imageDataUrl!)}" alt="Chat photo" loading="lazy" data-lightbox-img="${escapeHtml(imageDataUrl!)}" data-lightbox-caption="Chat photo">`
+    );
+  }
+  const cleanText = (text || '').trim();
+  if (cleanText) {
+    const meetMatch = cleanText.match(/^Google Meet link:\s*(https:\/\/meet\.google\.com\/[^\s]+)$/i);
+    const placeMatch = cleanText.match(/^Meetup location:\s*(.+)$/);
+    const driveMatch = cleanText.match(/^Drive file:\s*(.+?)\s*\|\s*(https:\/\/(?:drive|docs)\.google\.com\/[^\s]+)$/i);
+
+    if (meetMatch) {
+      parts.push(`
+        <div class="chat-card">
+          <div class="chat-card-title">Google Meet Room</div>
+          <div class="chat-card-sub">${escapeHtml(meetMatch[1])}</div>
+          <a class="chat-card-btn" href="${escapeHtml(meetMatch[1])}" target="_blank" rel="noopener noreferrer">Join Meet</a>
+        </div>`);
+    } else if (placeMatch) {
+      const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(placeMatch[1])}`;
+      parts.push(`
+        <div class="chat-card">
+          <div class="chat-card-title">Meetup Location</div>
+          <div class="chat-card-sub">${escapeHtml(placeMatch[1])}</div>
+          <a class="chat-card-btn" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Open in Maps</a>
+        </div>`);
+    } else if (driveMatch) {
+      parts.push(`
+        <div class="chat-card">
+          <div class="chat-card-title">Google Drive File</div>
+          <div class="chat-card-sub">${escapeHtml(driveMatch[1])}</div>
+          <a class="chat-card-btn" href="${escapeHtml(driveMatch[2])}" target="_blank" rel="noopener noreferrer">Open File</a>
+        </div>`);
+    } else {
+      parts.push(`<div>${escapeHtml(cleanText)}</div>`);
+    }
+  }
+  return parts.join('');
+}
+
+async function renderMessages(queryText = '', skipFetch = false): Promise<void> {
+  cleanupChatSubscription();
+
+  if (activeChat && currentUser) {
+    const chat = activeChat;
+    const displayTitle = getChatDisplayTitle(chat);
+    const peerProfile = getChatPeerProfile(chat);
+
+    contentEl.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #edf0ee;padding:6px 0 14px;margin-bottom:10px;gap:8px">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0">
+          <button class="icon-btn" id="chat-back-btn" aria-label="Back to messages">←</button>
+          <span class="avatar-large" style="width:38px;height:38px;border-radius:50%;font-size:14px;flex:none">${chat.isGroup ? 'G' : avatarHtml(displayTitle, getMemberPhotoUrl(peerProfile?.uid, peerProfile?.photoUrl))}</span>
+          <div style="min-width:0">
+            ${
+              chat.isGroup
+                ? `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
+                    <b>${escapeHtml(displayTitle)}</b>
+                    <div style="font-size:11px;color:#397bd1;font-weight:700">${chat.participantIds.length} members · View ›</div>
+                   </button>`
+                : `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
+                    <b>${escapeHtml(displayTitle)}</b>
+                    <div id="chat-peer-status" style="margin-top:2px">${renderPresenceHtml(peerProfile)}</div>
+                   </button>`
+            }
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end">
+          <button type="button" class="btn" id="chat-create-meet-btn" style="padding:6px 9px;font-size:11px">+ Meet</button>
+          <button type="button" class="btn" id="chat-share-place-btn" style="padding:6px 9px;font-size:11px">+ Place</button>
+          <button type="button" class="btn" id="chat-share-drive-btn" style="padding:6px 9px;font-size:11px">+ Drive</button>
+        </div>
+      </div>
+      <div id="chat-messages-box" class="chat-thread">
+        <div class="empty" style="padding:24px">Loading messages...</div>
+      </div>
+      <form id="chat-send-form" class="chat-compose">
+        <input id="chat-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
+        <label for="chat-photo-input" class="btn" id="chat-photo-pick-btn" style="padding:8px 11px;font-size:12px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Send photo" aria-label="Send photo">📷</label>
+        <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
+        <button class="btn primary" type="submit">Send</button>
+      </form>`;
+
+    document.getElementById('chat-back-btn')?.addEventListener('click', () => {
+      cleanupChatSubscription();
+      activeChat = null;
+      void renderMessages(searchInputEl.value);
+    });
+
+    document.getElementById('chat-create-meet-btn')?.addEventListener('click', () => {
+      ensureWorkspaceConnected(
+        'Connect Google Workspace to create an instant Google Meet room for this chat.',
+        () => {
+          openWorkspaceConfirmModal({
+            title: 'Create & Share Google Meet?',
+            message: `Create a new Google Meet link and share it in "${displayTitle}"?`,
+            confirmLabel: 'Create & Send',
+            onConfirm: async () => {
+              if (!publicProfile) return;
+              const meet = await createMeetSpace();
+              if (!meet.meetingUri) {
+                throw new Error('Google Meet did not return a meeting link.');
+              }
+              await sendChatMessage(
+                chat,
+                publicProfile,
+                `Google Meet link: ${meet.meetingUri}`
+              );
+              toast('Google Meet link shared in chat');
+            },
+          });
+        }
+      );
+    });
+
+    document.getElementById('chat-share-place-btn')?.addEventListener('click', () => {
+      let chosenPlace: SelectedMapPlace | null = null;
+      openModal(`
+        <h2>Share Meetup Place</h2>
+        <p style="margin-bottom:10px">Search a location to send in "${escapeHtml(displayTitle)}".</p>
+        <div id="chat-modal-ac-host" style="text-align:left"></div>
+        <div id="chat-modal-map" style="height:240px;width:100%;border-radius:12px;overflow:hidden;border:1px solid #e2e7e4;margin-top:10px;background:#eef3f0"></div>
+        <div id="chat-place-preview" style="margin-top:10px;font-size:12px;color:#5c6a63">Select a place from search above.</div>
+        <div style="display:flex;gap:8px;justify-content:center;margin-top:14px">
+          <button type="button" class="btn" id="chat-place-cancel">Cancel</button>
+          <button type="button" class="btn primary" id="chat-send-place-btn" disabled>Send Place</button>
+        </div>
+      `);
+
+      const mapContainer = document.getElementById('chat-modal-map');
+      const acHost = document.getElementById('chat-modal-ac-host');
+      const previewEl = document.getElementById('chat-place-preview');
+      const sendBtn = document.getElementById('chat-send-place-btn') as HTMLButtonElement | null;
+
+      document.getElementById('chat-place-cancel')?.addEventListener('click', closeModal);
+      sendBtn?.addEventListener('click', async () => {
+        if (!publicProfile || !chosenPlace) return;
+        const summary = chosenPlace.formattedAddress
+          ? `${chosenPlace.displayName} — ${chosenPlace.formattedAddress}`
+          : chosenPlace.displayName;
+        closeModal();
+        try {
+          await sendChatMessage(chat, publicProfile, `Meetup location: ${summary}`);
+          toast('Location shared in chat');
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Unable to send location');
+        }
+      });
+
+      if (mapContainer && acHost) {
+        void mountInteractiveMap({
+          mapContainer,
+          autocompleteHost: acHost,
+          onPlaceSelected: (place) => {
+            chosenPlace = place;
+            if (previewEl) {
+              previewEl.textContent = place.formattedAddress
+                ? `${place.displayName} — ${place.formattedAddress}`
+                : place.displayName;
+            }
+            if (sendBtn) sendBtn.disabled = false;
+          },
+          onQuotaOrError: (msg) => {
+            if (previewEl) previewEl.textContent = msg;
+          },
+        }).catch((err) => {
+          if (previewEl) {
+            previewEl.textContent =
+              err instanceof Error ? err.message : 'Unable to load interactive map.';
+          }
+        });
+      }
+    });
+
+    document.getElementById('chat-share-drive-btn')?.addEventListener('click', () => {
+      ensureWorkspaceConnected(
+        'Connect Google Workspace to browse and share a Google Drive file in chat.',
+        async () => {
+          openModal(`
+            <h2>Share Google Drive File</h2>
+            <p>Loading your recent Drive files...</p>
+          `);
+          let files: WorkspaceDriveFile[] = [];
+          try {
+            files = await listDriveFiles({ pageSize: 15 });
+          } catch (err) {
+            closeModal();
+            toast(err instanceof Error ? err.message : 'Could not list Drive files');
+            return;
+          }
+          if (!files.length) {
+            openModal(`
+              <h2>Share Google Drive File</h2>
+              <p>No recent Google Drive files found.</p>
+              <button type="button" class="btn primary" id="drive-empty-close" style="margin-top:12px">Close</button>
+            `);
+            document.getElementById('drive-empty-close')?.addEventListener('click', closeModal);
+            return;
+          }
+          const rowsHtml = files
+            .map(
+              (f, idx) => `
+              <div class="account-row" data-pick-drive-idx="${idx}">
+                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${escapeHtml(f.name)}</b></span>
+                <span class="arrow">Share ›</span>
+              </div>`
+            )
+            .join('');
+          openModal(`
+            <h2>Share Google Drive File</h2>
+            <p>Pick a file to share in "${escapeHtml(displayTitle)}".</p>
+            <div style="text-align:left;max-height:280px;overflow:auto;margin-top:12px">${rowsHtml}</div>
+          `);
+          document.querySelectorAll<HTMLElement>('[data-pick-drive-idx]').forEach((row) => {
+            row.addEventListener('click', () => {
+              const idx = Number(row.dataset.pickDriveIdx);
+              const picked = files[idx];
+              if (!picked) return;
+              const fileUrl =
+                picked.webViewLink && /^https:\/\//i.test(picked.webViewLink)
+                  ? picked.webViewLink
+                  : `https://drive.google.com/file/d/${encodeURIComponent(picked.id)}/view`;
+              openWorkspaceConfirmModal({
+                title: 'Share Drive File in Chat?',
+                message: `Send "${picked.name}" link to "${displayTitle}"?`,
+                confirmLabel: 'Send Link',
+                onConfirm: async () => {
+                  if (!publicProfile) return;
+                  await sendChatMessage(
+                    chat,
+                    publicProfile,
+                    `Drive file: ${picked.name} | ${fileUrl}`
+                  );
+                  toast('Drive file shared in chat');
+                },
+              });
+            });
+          });
+        }
+      );
+    });
+
+    document.getElementById('chat-header-info')?.addEventListener('click', () => {
+      if (!chat.isGroup) {
+        if (peerProfile) openPersonModal(peerProfile.uid);
+        return;
+      }
+      const memberRows = chat.participantIds
+        .map((id) => {
+          const prof = publicProfiles.find((p) => p.uid === id);
+          const isMe = id === currentUser?.uid;
+          const label = prof ? prof.name : isMe ? (privateProfile?.name || 'You') : 'Member';
+          const handle = prof ? `@${prof.username}` : isMe && privateProfile ? `@${privateProfile.username}` : '';
+          const photo = getMemberPhotoUrl(id, prof?.photoUrl ?? (isMe ? publicProfile?.photoUrl : ''));
+          return `
+            <div class="account-row" ${prof ? `data-group-member-uid="${escapeHtml(prof.uid)}"` : 'style="cursor:default"'}>
+              <span style="display:inline-flex;align-items:center;gap:8px"><span class="avatar-inline">${avatarHtml(label, photo)}</span><span><b>${escapeHtml(label)}</b> <span class="handle-short">${escapeHtml(handle)}</span></span></span>
+              <span>${prof ? renderPresenceHtml(prof) : isMe ? '<span class="price">You</span>' : ''}</span>
+            </div>`;
+        })
+        .join('');
+      openModal(`
+        <h2>${escapeHtml(chat.title)}</h2>
+        <p>${chat.participantIds.length} group members</p>
+        <div style="text-align:left;max-height:260px;overflow:auto;margin-top:12px">${memberRows}</div>
+      `);
+      document.querySelectorAll<HTMLElement>('[data-group-member-uid]').forEach((row) => {
+        row.addEventListener('click', () => {
+          const uid = row.dataset.groupMemberUid;
+          if (uid) openPersonModal(uid);
+        });
+      });
+    });
+
+    let liveMessages: ChatMessageRecord[] = [];
+    let pendingMessages: ChatMessageRecord[] = [];
+
+    const renderChatThread = (scrollToBottom = true) => {
+      const box = document.getElementById('chat-messages-box');
+      if (!box) return;
+      const liveIds = new Set(liveMessages.map((m) => m.id));
+      const merged = [
+        ...liveMessages,
+        ...pendingMessages.filter((p) => !liveIds.has(p.id)),
+      ];
+      if (!merged.length) {
+        box.innerHTML = chat.lastMessage
+          ? `<div class="bubble">${renderChatMessageContentHtml(chat.lastMessage)}<div class="bubble-meta">${escapeHtml(displayTitle)} · ${escapeHtml(formatTime(chat.updatedAt))}</div></div>`
+          : `<div class="empty" style="padding:24px"><p>No messages yet. Say hello!</p></div>`;
+        return;
+      }
+      box.innerHTML = merged
+        .map((m) => {
+          const isMe = m.senderUid === currentUser?.uid;
+          const isPending = m.id.startsWith('pending-');
+          const tickHtml = isMe
+            ? renderBubbleTickHtml(getMessageDeliveryStatus(m, chat.id))
+            : '';
+          return `<div class="bubble ${isMe ? 'me' : ''}">${renderChatMessageContentHtml(m.text, m.imageDataUrl)}<div class="bubble-meta">@${escapeHtml(m.senderUsername)} · ${isPending ? 'Sending...' : escapeHtml(formatTime(m.createdAt))}${tickHtml}</div></div>`;
+        })
+        .join('');
+      box.querySelectorAll<HTMLElement>('[data-lightbox-img]').forEach((img) => {
+        img.addEventListener('click', () => {
+          const src = img.dataset.lightboxImg;
+          if (src) openImageLightboxModal(src, img.dataset.lightboxCaption || 'Shared Photo');
+        });
+      });
+      if (scrollToBottom) {
+        const lastBubble = box.lastElementChild;
+        if (lastBubble instanceof HTMLElement) {
+          lastBubble.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        }
+      }
+    };
+
+    refreshActiveChatTick = () => {
+      if (!chat.isGroup) {
+        const peer = getChatPeerProfile(chat);
+        const hdr = document.getElementById('chat-peer-status');
+        if (hdr) hdr.innerHTML = renderPresenceHtml(peer);
+      }
+      renderChatThread(false);
+    };
+
+    markChatAsRead(chat);
+
+    chatMessagesUnsub = subscribeChatMessages(
+      chat.id,
+      (messages: ChatMessageRecord[]) => {
+        liveMessages = messages;
+        chatMessagesMap.set(chat.id, messages);
+        markChatAsRead(chat);
+        const liveIds = new Set(messages.map((m) => m.id));
+        pendingMessages = pendingMessages.filter((p) => !liveIds.has(p.id));
+        renderChatThread(true);
+      },
+      () => {
+        const box = document.getElementById('chat-messages-box');
+        if (box) {
+          box.innerHTML = `<div class="empty" style="padding:24px"><p>Could not load messages. Please refresh or reopen the chat.</p></div>`;
+        }
+      }
+    );
+
+    const chatPhotoInput = document.getElementById('chat-photo-input') as HTMLInputElement | null;
+    chatPhotoInput?.addEventListener('change', async () => {
+      const file = chatPhotoInput.files?.[0];
+      chatPhotoInput.value = '';
+      if (!file || !publicProfile) return;
+      const input = document.getElementById('chat-msg-input') as HTMLInputElement | null;
+      const caption = input?.value.trim() ?? '';
+      let dataUrl: string;
+      try {
+        dataUrl = await compressMediaImageFile(file);
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Unable to process photo');
+        return;
+      }
+      if (input) input.value = '';
+      const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const optimistic: ChatMessageRecord = {
+        id: tempId,
+        chatId: chat.id,
+        senderUid: publicProfile.uid,
+        senderUsername: publicProfile.username,
+        text: caption,
+        imageDataUrl: dataUrl,
+        createdAt: { seconds: Math.floor(Date.now() / 1000) },
+      };
+      pendingMessages.push(optimistic);
+      renderChatThread(true);
+      try {
+        const createdId = await sendChatMessage(chat, publicProfile, caption, dataUrl);
+        chat.lastMessage = (caption || 'Photo').slice(0, REQUEST_MESSAGE_MAX);
+        if (createdId) {
+          const liveIds = new Set(liveMessages.map((m) => m.id));
+          if (liveIds.has(createdId)) {
+            pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+          } else {
+            pendingMessages = pendingMessages.map((p) =>
+              p.id === tempId ? { ...p, id: createdId } : p
+            );
+          }
+          renderChatThread(true);
+        }
+      } catch (err) {
+        pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+        renderChatThread(true);
+        toast(err instanceof Error ? err.message : 'Photo could not be sent');
+      }
+    });
+
+    document.getElementById('chat-send-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!publicProfile) return;
+      const input = document.getElementById('chat-msg-input') as HTMLInputElement;
+      const submitBtn = document.querySelector<HTMLButtonElement>('#chat-send-form button[type="submit"]');
+      const text = input.value.trim();
+      if (!text) return;
+
+      const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const optimistic: ChatMessageRecord = {
+        id: tempId,
+        chatId: chat.id,
+        senderUid: publicProfile.uid,
+        senderUsername: publicProfile.username,
+        text,
+        createdAt: { seconds: Math.floor(Date.now() / 1000) },
+      };
+
+      input.value = '';
+      pendingMessages.push(optimistic);
+      renderChatThread(true);
+      if (submitBtn) submitBtn.disabled = true;
+
+      try {
+        const createdId = await sendChatMessage(chat, publicProfile, text);
+        chat.lastMessage = text.slice(0, REQUEST_MESSAGE_MAX);
+        if (createdId) {
+          const liveIds = new Set(liveMessages.map((m) => m.id));
+          if (liveIds.has(createdId)) {
+            pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+          } else {
+            pendingMessages = pendingMessages.map((p) =>
+              p.id === tempId ? { ...p, id: createdId } : p
+            );
+          }
+          renderChatThread(true);
+        }
+      } catch (err) {
+        console.error('Failed to send message:', err);
+        pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+        renderChatThread(true);
+        input.value = text;
+        toast('Message could not be sent');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (currentUser && !skipFetch) {
+    chatsList = await fetchMyChats(currentUser.uid);
+    syncChatSummaryListeners();
+  }
+  const q = queryText.trim().toLowerCase();
+  const filtered = chatsList
+    .filter((c) => {
+      if (c.isGroup || !currentUser) return true;
+      const peerUid = c.participantIds.find((id) => id !== currentUser?.uid);
+      return !peerUid || !isBlockedUid(peerUid);
+    })
+    .filter((c) => {
+      const title = getChatDisplayTitle(c);
+      return !q || `${title} ${c.participantSummary} ${c.lastMessage}`.toLowerCase().includes(q);
+    });
+
+  contentEl.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:2px 0 18px">
+      <h2 style="font-size:19px;margin:0">${escapeHtml(t('messagesTitle'))}</h2>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="btn" id="new-group-btn">+ ${escapeHtml(t('newGroup'))}</button>
+        <button class="icon-btn" id="messages-refresh" aria-label="Refresh">
+          <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+    </div>
+    ${
+      filtered.length
+        ? filtered
+            .map((c) => {
+              const title = getChatDisplayTitle(c);
+              const peer = getChatPeerProfile(c);
+              const { unreadCount, totalMessages } = getChatCounts(c);
+              const chatMsgs = chatMessagesMap.get(c.id) ?? [];
+              const latestMsg = chatMsgs.reduce<ChatMessageRecord | null>((latest, m) => {
+                if (!latest) return m;
+                return getTimestampMs(m.createdAt) >= getTimestampMs(latest.createdAt) ? m : latest;
+              }, null);
+              const previewTickHtml =
+                latestMsg && latestMsg.senderUid === currentUser?.uid
+                  ? renderPreviewTickHtml(getMessageDeliveryStatus(latestMsg, c.id))
+                  : '';
+              return `
+                <button class="chat-item-btn" data-chat-id="${escapeHtml(c.id)}" style="width:100%;border:0;background:white;text-align:left;padding:14px 0;display:flex;align-items:center;gap:14px;border-bottom:1px solid #f1f2f1;cursor:pointer">
+                  <span class="avatar-large" style="width:54px;height:54px;border-radius:50%;font-size:18px">${c.isGroup ? 'G' : avatarHtml(title, getMemberPhotoUrl(peer?.uid, peer?.photoUrl))}</span>
+                  <span style="flex:1;min-width:0">
+                    <b>${escapeHtml(title)}</b> ${c.isGroup ? '<span class="price">Group</span>' : renderPresenceHtml(peer)}
+                    <br><span style="font-size:12px;color:${unreadCount > 0 ? '#17211e' : '#66736c'};font-weight:${unreadCount > 0 ? '700' : '400'}">${previewTickHtml}${escapeHtml(c.lastMessage || 'Start chatting')}</span>
+                  </span>
+                  <span style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:none">
+                    <small style="color:#8b958f">${escapeHtml(formatTime(c.updatedAt))}</small>
+                    <span style="display:flex;align-items:center;gap:5px">
+                      ${unreadCount > 0 ? `<span class="chat-unread-badge">${unreadCount}</span>` : ''}
+                      ${totalMessages > 0 ? `<span class="chat-count-pill">${totalMessages}</span>` : ''}
+                    </span>
+                  </span>
+                </button>`;
+            })
+            .join('')
+        : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></div><h2>No conversations yet</h2><p>${currentUser ? 'Start a 1-on-1 chat from Search or create a Group Chat above.' : 'Sign in with Google to view and send messages.'}</p></div>`
+    }`;
+
+  document.getElementById('new-group-btn')?.addEventListener('click', openCreateGroupModal);
+  document.getElementById('messages-refresh')?.addEventListener('click', () => {
+    void renderMessages(searchInputEl.value);
+  });
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-chat-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const found = chatsList.find((x) => x.id === btn.dataset.chatId) ?? null;
+      if (found) {
+        markChatAsRead(found);
+        activeChat = found;
+        void renderMessages();
+      }
+    });
+  });
+}
+
+function renderWallet(which: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw' = activeWalletSubtab): void {
+  activeWalletSubtab = which;
+  if (which === 'Withdraw') {
+    contentEl.innerHTML = `
+      <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 16px">
+        <button class="icon-btn" id="wallet-back">←</button><b>USDT Withdrawal</b>
+      </div>
+      <form class="withdraw-card" id="withdraw-form">
+        <label style="display:flex;align-items:center;gap:10px;background:#fafbfa;border:1px solid #e2e7e4;border-radius:13px;padding:15px;color:#327be8;font-weight:700">
+          <span style="background:#38aa85;color:#fff;border-radius:50%;padding:3px 7px">₮</span> USDT (TRC-20)
+        </label>
+        <input type="number" min="0" step="any" placeholder="Amount to Withdraw (USDT)" aria-label="Amount to Withdraw (USDT)">
+        <input type="text" placeholder="USDT (TRC-20) Wallet Address" aria-label="USDT wallet address" style="margin-top:16px">
+        <button class="btn primary" type="submit">Withdraw</button>
+        <p class="subnote">Payouts require an active Premium balance. Your current available balance is $0.00.</p>
+      </form>`;
+    document.getElementById('wallet-back')?.addEventListener('click', () => renderWallet('Transactions'));
+    document.getElementById('withdraw-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      toast('Available balance is $0.00');
+    });
+    return;
+  }
+
+  if (which === 'Earnings') {
+    contentEl.innerHTML = `
+      <button class="icon-btn" id="wallet-back">←</button>
+      <h2 style="font-size:18px;margin:25px 0 18px">Earnings</h2>
+      <div style="color:#9aa39e;font-weight:650">All time</div>
+      <div class="wallet-balance">$0.00</div>`;
+    document.getElementById('wallet-back')?.addEventListener('click', () => renderWallet('Transactions'));
+    return;
+  }
+
+  const pending = which === 'Pending';
+  contentEl.innerHTML = `
+    <div class="wallet-head">
+      <h2>Balance</h2>
+      <div style="display:flex;gap:8px">
+        <button class="btn" id="wallet-earnings">View earnings</button>
+        <button class="btn" id="wallet-withdraw">Withdraw Money</button>
+      </div>
+    </div>
+    <div class="wallet-balance">$0.00</div>
+    <div class="wallet-tabs">
+      <button class="${pending ? '' : 'selected'}" id="wallet-tab-tx">Transactions</button>
+      <button class="${pending ? 'selected' : ''}" id="wallet-tab-pending">Pending</button>
+    </div>
+    <div class="wallet-empty">You do not have any ${pending ? 'pending transactions' : 'transactions'} yet <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/></svg></div>`;
+
+  document.getElementById('wallet-earnings')?.addEventListener('click', () => renderWallet('Earnings'));
+  document.getElementById('wallet-withdraw')?.addEventListener('click', () => renderWallet('Withdraw'));
+  document.getElementById('wallet-tab-tx')?.addEventListener('click', () => renderWallet('Transactions'));
+  document.getElementById('wallet-tab-pending')?.addEventListener('click', () => renderWallet('Pending'));
+}
+
+function renderRequestCardHtml(r: ChatRequestRecord, direction: 'Incoming' | 'Outgoing'): string {
+  const peerUid = direction === 'Incoming' ? r.senderUid : r.recipientUid;
+  const peerName = direction === 'Incoming' ? r.senderName : r.recipientName;
+  const peerUser = direction === 'Incoming' ? r.senderUsername : r.recipientUsername;
+  const peerProfile = publicProfiles.find((p) => p.uid === peerUid) ?? null;
+  const reqSec = r.updatedAt?.seconds ?? r.createdAt?.seconds ?? Number.MAX_SAFE_INTEGER;
+  const isNewReq =
+    (direction === 'Incoming' && r.status === 'pending') ||
+    (direction === 'Outgoing' && r.status !== 'pending' && reqSec > reqsVisitPrevSec);
+  const statusColor =
+    r.status === 'accepted'
+      ? 'color:#087c58;background:#e8f8f2'
+      : r.status === 'declined'
+      ? 'color:#b43232;background:#fdecec'
+      : 'color:#8a5a00;background:#fff7e0';
+
+  return `
+    <div class="request-card" style="${isNewReq ? 'background:#f4fbf8;border-color:#90d9bc' : ''}">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <div>
+          <b>${escapeHtml(peerName)} <span class="handle-short">@${escapeHtml(peerUser)}</span></b>
+          <div style="margin-top:3px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="price">${escapeHtml(direction === 'Incoming' ? t('incoming') : t('outgoing'))}</span>
+            ${peerProfile ? renderPresenceHtml(peerProfile) : ''}
+          </div>
+        </div>
+        <span style="display:flex;align-items:center;gap:6px">
+          ${isNewReq ? '<span class="chat-unread-badge" style="height:18px;font-size:10px;padding:0 7px">New</span>' : ''}
+          <span class="price" style="${statusColor}">${escapeHtml(r.status)}</span>
+        </span>
+      </div>
+      <p style="font-size:13px;margin:10px 0 6px">${escapeHtml(r.message)}</p>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <small style="color:#8b958f">${escapeHtml(formatTime(r.createdAt))}</small>
+        <div style="display:flex;gap:8px">
+          ${
+            direction === 'Incoming' && r.status === 'pending'
+              ? `<button class="btn primary" data-req-accept="${escapeHtml(r.id)}">Accept</button>
+                 <button class="btn" data-req-decline="${escapeHtml(r.id)}">Decline</button>`
+              : ''
+          }
+          ${
+            direction === 'Outgoing' && r.status === 'pending'
+              ? `<button class="btn" data-req-cancel="${escapeHtml(r.id)}" style="color:#b43232;border-color:#e8c7c7">Cancel</button>`
+              : ''
+          }
+          ${
+            r.status === 'accepted'
+              ? `<button class="btn primary" data-req-open-chat="${escapeHtml(peerUid)}">Open Chat</button>`
+              : ''
+          }
+        </div>
+      </div>
+    </div>`;
+}
+
+async function renderRequests(
+  which: 'All' | 'Incoming' | 'Outgoing' = activeRequestSubtab,
+  skipFetch = false
+): Promise<void> {
+  activeRequestSubtab = which;
+
+  if (currentUser && !skipFetch) {
+    const [rawIn, rawOut] = await Promise.all([
+      fetchRequests(currentUser.uid, 'Incoming'),
+      fetchRequests(currentUser.uid, 'Outgoing'),
+    ]);
+    incomingRequestsList = rawIn;
+    outgoingRequestsList = rawOut;
+  }
+
+  if (activeTab === 'Requests') markRequestsSeen();
+
+  const incomingItems = currentUser
+    ? incomingRequestsList.filter((r) => !isBlockedUid(r.senderUid))
+    : [];
+  const outgoingItems = currentUser
+    ? outgoingRequestsList.filter((r) => !isBlockedUid(r.recipientUid))
+    : [];
+
+  const pendingIncomingCount = incomingItems.filter((r) => r.status === 'pending').length;
+  const totalCount = incomingItems.length + outgoingItems.length;
+
+  let bodyHtml = '';
+  if (which === 'All') {
+    if (!totalCount) {
+      bodyHtml = `<div class="request-empty">No Incoming or Outgoing Requests yet</div>`;
+    } else {
+      bodyHtml += `
+        <div class="section-head" style="margin-top:18px">
+          <h2>${escapeHtml(t('incoming'))} (${incomingItems.length})</h2>
+        </div>
+        ${
+          incomingItems.length
+            ? incomingItems.map((r) => renderRequestCardHtml(r, 'Incoming')).join('')
+            : `<p style="font-size:13px;color:#78847d;margin:6px 0 18px">No incoming requests</p>`
+        }
+        <div class="section-head" style="margin-top:22px">
+          <h2>${escapeHtml(t('outgoing'))} (${outgoingItems.length})</h2>
+        </div>
+        ${
+          outgoingItems.length
+            ? outgoingItems.map((r) => renderRequestCardHtml(r, 'Outgoing')).join('')
+            : `<p style="font-size:13px;color:#78847d;margin:6px 0 18px">No outgoing requests</p>`
+        }`;
+    }
+  } else {
+    const list = which === 'Incoming' ? incomingItems : outgoingItems;
+    bodyHtml = list.length
+      ? list.map((r) => renderRequestCardHtml(r, which)).join('')
+      : `<div class="request-empty">No ${escapeHtml(which)} Requests</div>`;
+  }
+
+  contentEl.innerHTML = `
+    <div class="section-head">
+      <h2 style="font-size:18px">${escapeHtml(t('requestsTitle'))}</h2>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="btn" id="requests-invite-btn">+ ${escapeHtml(t('inviteFriends'))}</button>
+        <button class="icon-btn" id="requests-refresh" aria-label="Refresh">
+          <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="request-tabs" style="gap:18px">
+      <button class="${which === 'All' ? 'selected' : ''}" id="req-tab-all">All <span class="chat-count-pill">${totalCount}</span></button>
+      <button class="${which === 'Incoming' ? 'selected' : ''}" id="req-tab-in">${escapeHtml(t('incoming'))} ${pendingIncomingCount > 0 ? `<span class="chat-unread-badge" style="height:18px;min-width:18px;font-size:10px">${pendingIncomingCount}</span>` : `<span class="chat-count-pill">${incomingItems.length}</span>`}</button>
+      <button class="${which === 'Outgoing' ? 'selected' : ''}" id="req-tab-out">${escapeHtml(t('outgoing'))} <span class="chat-count-pill">${outgoingItems.length}</span></button>
+    </div>
+    ${bodyHtml}`;
+
+  document.getElementById('requests-invite-btn')?.addEventListener('click', () => openInviteFriendsModal());
+  document.getElementById('requests-refresh')?.addEventListener('click', () => void renderRequests(which));
+  document.getElementById('req-tab-all')?.addEventListener('click', () => void renderRequests('All'));
+  document.getElementById('req-tab-in')?.addEventListener('click', () => void renderRequests('Incoming'));
+  document.getElementById('req-tab-out')?.addEventListener('click', () => void renderRequests('Outgoing'));
+
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-req-accept]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!publicProfile || !currentUser) return;
+      const reqItem = incomingItems.find((x) => x.id === btn.dataset.reqAccept);
+      if (!reqItem) return;
+      const chatId = await respondToChatRequest(reqItem, publicProfile, 'accepted');
+      toast('Chat request accepted');
+      if (chatId) {
+        chatsList = await fetchMyChats(currentUser.uid);
+        activeChat = chatsList.find((c) => c.id === chatId) ?? null;
+        await showTab('Chat');
+      } else {
+        await renderRequests(which);
+      }
+    });
+  });
+
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-req-decline]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!publicProfile) return;
+      const reqItem = incomingItems.find((x) => x.id === btn.dataset.reqDecline);
+      if (!reqItem) return;
+      await respondToChatRequest(reqItem, publicProfile, 'declined');
+      toast('Request declined');
+      await renderRequests(which);
+    });
+  });
+
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-req-cancel]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const reqId = btn.dataset.reqCancel;
+      if (!reqId) return;
+      await cancelChatRequest(reqId);
+      toast('Outgoing request cancelled');
+      await renderRequests(which);
+    });
+  });
+
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-req-open-chat]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!currentUser || !publicProfile) return;
+      const peerUid = btn.dataset.reqOpenChat;
+      if (!peerUid) return;
+      const sorted = [currentUser.uid, peerUid].sort();
+      const targetChatId = `${sorted[0]}_${sorted[1]}`;
+      chatsList = await fetchMyChats(currentUser.uid);
+      let found = chatsList.find((c) => c.id === targetChatId) ?? null;
+      if (!found) {
+        const peer = publicProfiles.find((p) => p.uid === peerUid);
+        if (peer) {
+          const chatId = await startOrOpenDirectChat(publicProfile, peer);
+          chatsList = await fetchMyChats(currentUser.uid);
+          found = chatsList.find((c) => c.id === chatId) ?? null;
+        }
+      }
+      activeChat = found;
+      await showTab('Chat');
+    });
+  });
+}
+
+function openDetailEditor(field: 'name' | 'username' | 'bio' | 'category' | 'language'): void {
+  if (field === 'language') {
+    const current = getSavedLanguageSetting();
+    contentEl.insertAdjacentHTML(
+      'beforeend',
+      `<section class="detailpage" id="detailpage">
+        <header class="detailbar"><button class="backbtn" id="detail-back" type="button">←</button>${escapeHtml(t('languageLabel'))}</header>
+        <form class="detailbody" id="detail-form">
+          <label for="detail-value">${escapeHtml(t('languageLabel'))}</label>
+          <select id="detail-value">
+            ${(Object.keys(LANGUAGE_LABELS) as LangCode[])
+              .map(
+                (code) =>
+                  `<option value="${code}" ${code === current ? 'selected' : ''}>${escapeHtml(LANGUAGE_LABELS[code])}</option>`
+              )
+              .join('')}
+          </select>
+          <div class="detail-hint">Device default detects your browser/device language automatically (${escapeHtml(navigator.language || 'en')}).</div>
+          <button class="detail-save" type="submit">Save</button>
+        </form>
+      </section>`
+    );
+    document.getElementById('detail-back')?.addEventListener('click', () => void renderAccount('Settings'));
+    document.getElementById('detail-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = (document.getElementById('detail-value') as HTMLSelectElement).value as LangCode;
+      setLanguageSetting(val);
+      applyLocalizedStaticChrome();
+      void renderAccount('Settings');
+      toast('Language updated');
+    });
+    return;
+  }
+
+  if (!currentUser || !privateProfile || !publicProfile) {
+    requireSignedInModal('edit profile details');
+    return;
+  }
+
+  const labels: Record<'name' | 'username' | 'bio' | 'category', [string, string, number]> = {
+    name: ['Legal / Professional name', privateProfile.name, NAME_MAX],
+    username: ['Username', privateProfile.username, USERNAME_MAX],
+    bio: ['Tell us about yourself', privateProfile.bio, BIO_MAX],
+    category: [t('primaryCategory'), publicProfile.category || '', 60],
+  };
+
+  const [label, value, max] = labels[field];
+  const isBio = field === 'bio';
+  const isCategory = field === 'category';
+  const help =
+    field === 'name'
+      ? '* Legal / Professional name length must be 2–50 characters long'
+      : field === 'username'
+      ? '* Uppercase letters and special characters are not allowed<br>* Username length must be 2–15 characters long'
+      : '';
+
+  const inputHtml = isBio
+    ? `<textarea id="detail-value" maxlength="${BIO_MAX}" placeholder="Enter bio">${escapeHtml(value)}</textarea><div id="detail-count" class="detail-count">${value.length}/${BIO_MAX}</div>`
+    : isCategory
+    ? `<select id="detail-value">
+        <option value="" disabled ${!value ? 'selected' : ''}>Select your primary category...</option>
+        ${CATEGORIES.filter((c) => c !== 'Following Activity')
+          .map((c) => `<option value="${escapeHtml(c)}" ${c === value ? 'selected' : ''}>${escapeHtml(c)}</option>`)
+          .join('')}
+      </select>`
+    : `<input id="detail-value" maxlength="${max}" value="${escapeHtml(value)}" placeholder="${escapeHtml(label)}"><div class="detail-count"><span id="detail-count">${value.length}</span>/${max}</div>`;
+
+  contentEl.insertAdjacentHTML(
+    'beforeend',
+    `<section class="detailpage" id="detailpage">
+      <header class="detailbar"><button class="backbtn" id="detail-back" type="button">←</button>${isBio ? 'Edit Bio' : 'Details'}</header>
+      <form class="detailbody" id="detail-form">
+        <label for="detail-value">${escapeHtml(label)}</label>
+        ${inputHtml}
+        <div class="detail-hint">${help}</div>
+        <button class="detail-save" type="submit">Save</button>
+      </form>
+    </section>`
+  );
+
+  document.getElementById('detail-back')?.addEventListener('click', () => {
+    void renderAccount('Settings');
+  });
+
+  const detailInput = document.getElementById('detail-value') as HTMLInputElement | HTMLTextAreaElement;
+  const countEl = document.getElementById('detail-count');
+  if (!isCategory && countEl) {
+    detailInput.addEventListener('input', () => {
+      countEl.textContent = isBio
+        ? `${detailInput.value.length}/${BIO_MAX}`
+        : String(detailInput.value.length);
+    });
+  }
+
+  document.getElementById('detail-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const raw = detailInput.value.trim();
+
+    if (field === 'name') {
+      const err = validateName(raw);
+      if (err) {
+        toast(err);
+        return;
+      }
+      await updateMyProfiles(currentUser.uid, { name: raw });
+    } else if (field === 'username') {
+      const err = validateUsername(raw);
+      if (err) {
+        toast(err);
+        return;
+      }
+      const cleanUser = raw.trim().toLowerCase();
+      const takenLocal = publicProfiles.some(
+        (p) => p.uid !== currentUser?.uid && p.username === cleanUser
+      );
+      const takenRemote = takenLocal || (await isUsernameTaken(cleanUser, currentUser.uid));
+      if (takenRemote) {
+        toast('That username is already taken');
+        return;
+      }
+      await updateMyProfiles(currentUser.uid, { username: cleanUser });
+    } else if (field === 'bio') {
+      const err = validateBio(raw);
+      if (err) {
+        toast(err);
+        return;
+      }
+      await updateMyProfiles(currentUser.uid, { bio: raw });
+    } else if (field === 'category') {
+      if (!raw) {
+        toast('Please select a primary category');
+        return;
+      }
+      await updateMyProfiles(currentUser.uid, { category: raw });
+    }
+
+    await refreshAuthenticatedData();
+    await renderAccount('Settings');
+    toast('Profile updated in Firestore');
+  });
+}
+
+function buildMyBackupSnapshot(): BackupSnapshotInput {
+  if (!currentUser) {
+    throw new Error('Sign in with Google first.');
+  }
+  const posts = myPostsCache
+    .filter((p) => p.authorUid === currentUser?.uid)
+    .map((p) => ({
+      id: p.id,
+      authorUid: p.authorUid,
+      authorName: p.authorName,
+      authorUsername: p.authorUsername,
+      text: p.text,
+      visibility: p.visibility,
+      ...(p.videoUrl ? { videoUrl: p.videoUrl } : {}),
+      ...(p.videoMime ? { videoMime: p.videoMime } : {}),
+      ...(typeof p.videoSize === 'number' ? { videoSize: p.videoSize } : {}),
+      ...(typeof p.videoDurationSec === 'number' ? { videoDurationSec: p.videoDurationSec } : {}),
+      ...(typeof p.createdAt?.seconds === 'number' ? { createdAtSec: p.createdAt.seconds } : {}),
+      ...(typeof p.updatedAt?.seconds === 'number' ? { updatedAtSec: p.updatedAt.seconds } : {}),
+    }));
+
+  return {
+    profile: {
+      uid: currentUser.uid,
+      name: privateProfile?.name || publicProfile?.name || currentUser.displayName || '',
+      username: privateProfile?.username || publicProfile?.username || '',
+      email: privateProfile?.email || currentUser.email || '',
+      bio: privateProfile?.bio || publicProfile?.bio || '',
+      category: publicProfile?.category || '',
+      availableToTalk: privateProfile?.availableToTalk ?? true,
+      isPublic: publicProfile?.isPublic ?? true,
+      tier: privateProfile?.tier === 'Premium' ? 'Premium' : 'Basic',
+      verified: Boolean(publicProfile?.verified),
+      ...(publicProfile?.photoUrl ? { photoUrl: publicProfile.photoUrl } : {}),
+    },
+    accountSettings: {
+      announcements: notifSettings?.announcements !== false,
+      privateMessages: notifSettings?.privateMessages !== false,
+      groupAlerts: notifSettings?.groupAlerts !== false,
+      language: getSavedLanguageSetting(),
+    },
+    posts,
+  };
+}
+
+function formatBackupTimestamp(iso: string | null | undefined): string {
+  if (!iso) return 'Never';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Never';
+  return d.toLocaleString();
+}
+
+function openGDriveConfirmModal(params: {
+  title: string;
+  body: string;
+  confirmLabel: string;
+  onConfirm: () => Promise<void>;
+}): void {
+  openModal(`
+    <div class="sheet-title">${escapeHtml(params.title)}</div>
+    <p class="bottom-sheet-copy">${escapeHtml(params.body)}</p>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+      <button class="btn" id="gdrive-confirm-cancel">Cancel</button>
+      <button class="btn primary" id="gdrive-confirm-proceed">${escapeHtml(params.confirmLabel)}</button>
+    </div>
+  `);
+  document.getElementById('gdrive-confirm-cancel')?.addEventListener('click', closeModal);
+  document.getElementById('gdrive-confirm-proceed')?.addEventListener('click', async () => {
+    const btn = document.getElementById('gdrive-confirm-proceed') as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    closeModal();
+    await params.onConfirm();
+  });
+}
+
+async function renderGoogleDrivePanel(): Promise<void> {
+  if (!currentUser) {
+    contentEl.innerHTML = `
+      <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 16px">
+        <button class="icon-btn" id="gdrive-back">←</button>
+        <b>${escapeHtml(t('gdriveLabel'))}</b>
+      </div>
+      <div style="padding:18px 0">
+        <div class="member">
+          <div class="notice">Sign in with Google first to connect Google Drive and back up your profile, settings, and posts.</div>
+          <div style="margin-top:14px">
+            <button class="btn primary" id="gdrive-signin-btn">${escapeHtml(t('signInGoogle'))}</button>
+          </div>
+        </div>
+      </div>`;
+    document.getElementById('gdrive-back')?.addEventListener('click', () => void renderAccount('Settings'));
+    document.getElementById('gdrive-signin-btn')?.addEventListener('click', () => void handleGoogleLogin());
+    return;
+  }
+
+  const gdriveStatus: GoogleDriveStatus = await getGoogleDriveStatus().catch(() => ({
+    connected: false,
+    configured: false,
+    backendAvailable: false,
+    message: 'Google Drive status unavailable',
+  }));
+
+  const isConfigured = gdriveStatus.configured;
+  const isPersonalConnected = gdriveStatus.connected;
+  const consentOptedIn = Boolean(gdriveStatus.consent?.optedIn);
+  const myPostsCount = myPostsCache.filter((p) => p.authorUid === currentUser?.uid).length;
+  const adminDest = gdriveStatus.adminDestination;
+
+  const adminSectionHtml = gdriveStatus.isAdmin
+    ? `
+      <div class="member" style="margin-top:14px;border:1px solid #dbe4df">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>Administrator Google Drive Destination</b>
+          <span class="subnote">${escapeHtml(gdriveStatus.adminEmail || 'muyimbwad3@gmail.com')}</span>
+        </div>
+        <p class="subnote" style="margin-top:8px">
+          Separate destination record using narrow <code>drive.file</code> scope. Remains disabled until its schema is verified. Only users who explicitly opted in (with profile, settings, and posts — never messages) are included.
+        </p>
+        <div style="margin-top:10px;background:#f8f9f8;border-radius:10px;padding:10px;font-size:12px;color:#3f4b45">
+          <div>Connection: <b>${adminDest?.connected ? `Connected (${escapeHtml(adminDest.account?.email || adminDest.account?.displayName || 'Admin Drive')})` : 'Not connected'}</b></div>
+          <div>Schema status: <b>${adminDest?.schemaVerified ? (adminDest.enabled ? 'Verified & Enabled' : 'Verified (Disabled)') : 'Disabled until schema verified'}</b></div>
+          <div>Consented users ready: <b>${adminDest?.consentedUsersCount ?? 0}</b></div>
+          <div>Last admin backup: <b>${escapeHtml(formatBackupTimestamp(adminDest?.lastBackupAt))}</b></div>
+        </div>
+        ${
+          adminDest?.consentedUsers?.length
+            ? `<div style="margin-top:10px;font-size:12px;color:#4f5c55">
+                <div style="font-weight:700;margin-bottom:4px">Consented User Snapshots:</div>
+                ${adminDest.consentedUsers
+                  .map(
+                    (u) =>
+                      `<div style="padding:4px 0;border-bottom:1px solid #eef2ef">${escapeHtml(u.name)}${u.username ? ` (@${escapeHtml(u.username)})` : ''} · ${u.postsCount} post(s)</div>`
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          ${
+            !adminDest?.connected
+              ? `<button class="btn primary" id="gdrive-admin-connect-btn" ${isConfigured ? '' : 'disabled'}>Connect Admin Google Drive</button>`
+              : `<button class="btn" id="gdrive-admin-disconnect-btn">Disconnect Admin Drive</button>`
+          }
+          ${
+            adminDest?.connected
+              ? `<button class="btn" id="gdrive-admin-verify-btn">${adminDest.enabled ? 'Disable Admin Destination' : 'Verify Schema & Enable'}</button>`
+              : ''
+          }
+          <button class="btn primary" id="gdrive-admin-backup-btn" ${
+            adminDest?.connected && adminDest.schemaVerified && adminDest.enabled && (adminDest.consentedUsersCount ?? 0) > 0
+              ? ''
+              : 'disabled style="opacity:0.6;cursor:not-allowed"'
+          }>Back Up Consented Users to Admin Drive</button>
+        </div>
+      </div>`
+    : '';
+
+  contentEl.innerHTML = `
+    <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 16px">
+      <button class="icon-btn" id="gdrive-back">←</button>
+      <b>${escapeHtml(t('gdriveLabel'))}</b>
+    </div>
+    <div style="padding:18px 0">
+      <div class="member">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>Personal Google Drive Backup</b>
+          <span class="subnote">${isPersonalConnected ? 'Connected' : isConfigured ? 'Not connected' : 'Setup Incomplete'}</span>
+        </div>
+        <div class="notice" style="margin-top:8px">
+          Uses narrow <code>drive.file</code> permission only — Bitacorner can only access backup files it creates in your <b>Bitacorner Backups</b> folder.
+        </div>
+        <div style="margin-top:12px;background:#f8f9f8;border-radius:12px;padding:12px;font-size:12px;color:#4f5c55">
+          <div style="font-weight:700;margin-bottom:4px">Included Data & Privacy Guarantee:</div>
+          <ul style="margin:0;padding-left:16px;line-height:1.5">
+            <li>Includes your profile, account settings, and <b>${myPostsCount}</b> post(s).</li>
+            <li><b>Private or group messages are never accessed or included.</b></li>
+            <li>OAuth tokens remain encrypted strictly on the server and are never sent to the browser.</li>
+          </ul>
+        </div>
+        ${
+          isPersonalConnected
+            ? `<div style="margin-top:12px;font-size:13px;color:#27332d">
+                <div>Account: <b>${escapeHtml(gdriveStatus.account?.email || gdriveStatus.account?.displayName || 'Connected Google Drive')}</b></div>
+                <div class="subnote" style="margin-top:2px">Last backup: ${escapeHtml(formatBackupTimestamp(gdriveStatus.lastBackupAt))}</div>
+                <label style="display:flex;align-items:flex-start;gap:8px;margin-top:12px;font-size:12px;color:#334039;cursor:pointer">
+                  <input type="checkbox" id="gdrive-personal-consent-chk" style="margin-top:2px" />
+                  <span>I explicitly consent to upload my profile, account settings, and posts (no messages) to my connected Google Drive.</span>
+                </label>
+              </div>`
+            : `<p class="subnote" style="margin-top:10px">${escapeHtml(gdriveStatus.message || '')}</p>`
+        }
+        <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
+          ${
+            !isPersonalConnected
+              ? `<button class="btn primary" id="gdrive-connect-btn" ${isConfigured ? '' : 'disabled style="opacity:0.6;cursor:not-allowed"'}>${escapeHtml(t('connectGdrive'))}</button>`
+              : `<button class="btn primary" id="gdrive-backup-btn">${escapeHtml(t('uploadProfileBackup'))}</button>
+                 <button class="btn" id="gdrive-disconnect-btn">${escapeHtml(t('disconnectGdrive'))}</button>`
+          }
+        </div>
+      </div>
+
+      <div class="member" style="margin-top:14px">
+        <b>Administrator Backup Consent (<code>muyimbwad3@gmail.com</code>)</b>
+        <p class="subnote" style="margin-top:6px">
+          Optional: allow the verified administrator to include your profile, account settings, and posts in admin backups. Private and group messages are strictly excluded. You can revoke this anytime.
+        </p>
+        <div style="margin-top:10px;font-size:12px;color:#3f4b45">
+          Status: <b>${consentOptedIn ? `Consented (${escapeHtml(formatBackupTimestamp(gdriveStatus.consent?.consentedAt))})` : gdriveStatus.consent?.revokedAt ? `Revoked (${escapeHtml(formatBackupTimestamp(gdriveStatus.consent?.revokedAt))})` : 'Not consented'}</b>
+        </div>
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          ${
+            consentOptedIn
+              ? `<button class="btn" id="gdrive-consent-revoke-btn">Revoke Admin Backup Consent</button>`
+              : `<button class="btn primary" id="gdrive-consent-grant-btn">Consent to Admin Backup (Profile & Posts Only)</button>`
+          }
+        </div>
+      </div>
+      <div id="gdrive-feedback" class="subnote" style="display:none;margin-top:10px;padding:10px 12px;border-radius:10px;background:#fff4f4;color:#9b1c1c;border:1px solid #f5c2c2"></div>
+      ${adminSectionHtml}
+    </div>`;
+
+  const showDriveFeedback = (msg: string, isError = true) => {
+    const el = document.getElementById('gdrive-feedback');
+    if (el) {
+      el.textContent = msg;
+      el.style.display = 'block';
+      el.style.background = isError ? '#fff4f4' : '#eefaf4';
+      el.style.color = isError ? '#9b1c1c' : '#0b6b49';
+      el.style.borderColor = isError ? '#f5c2c2' : '#b7e7d2';
+    }
+    toast(msg);
+  };
+
+  document.getElementById('gdrive-back')?.addEventListener('click', () => void renderAccount('Settings'));
+
+  document.getElementById('gdrive-connect-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('gdrive-connect-btn') as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      await connectGoogleDrive('personal');
+      toast('Google Drive connected');
+      await renderGoogleDrivePanel();
+    } catch (err) {
+      showDriveFeedback(err instanceof Error ? err.message : 'Google Drive connection failed.');
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById('gdrive-backup-btn')?.addEventListener('click', async () => {
+    const chk = document.getElementById('gdrive-personal-consent-chk') as HTMLInputElement | null;
+    if (!chk?.checked) {
+      showDriveFeedback('Please tick the consent box before backing up to Google Drive.');
+      return;
+    }
+    openGDriveConfirmModal({
+      title: 'Upload Personal Backup',
+      body: 'This will upload/update bitacorner-personal-backup.json in your Google Drive "Bitacorner Backups" folder with your profile, account settings, and posts (no messages). Continue?',
+      confirmLabel: 'Upload Backup',
+      onConfirm: async () => {
+        try {
+          const snapshot = buildMyBackupSnapshot();
+          const result = await backupToGoogleDrive(true, snapshot);
+          toast(`Backup saved to Google Drive (${result.postsBackedUp} posts)`);
+          await renderGoogleDrivePanel();
+        } catch (err) {
+          showDriveFeedback(err instanceof Error ? err.message : 'Google Drive backup failed.');
+        }
+      },
+    });
+  });
+
+  document.getElementById('gdrive-disconnect-btn')?.addEventListener('click', () => {
+    openGDriveConfirmModal({
+      title: 'Disconnect Google Drive',
+      body: 'This will revoke Bitacorner access and remove your encrypted Google Drive session from the server. Existing files already saved in your Drive will remain.',
+      confirmLabel: 'Disconnect',
+      onConfirm: async () => {
+        try {
+          await disconnectGoogleDrive('personal');
+          toast('Google Drive disconnected');
+          await renderGoogleDrivePanel();
+        } catch (err) {
+          showDriveFeedback(err instanceof Error ? err.message : 'Could not disconnect Google Drive.');
+        }
+      },
+    });
+  });
+
+  document.getElementById('gdrive-consent-grant-btn')?.addEventListener('click', () => {
+    openGDriveConfirmModal({
+      title: 'Grant Admin Backup Consent',
+      body: 'Only your profile, account settings, and posts will be staged for verified administrator backups (muyimbwad3@gmail.com). Private and group messages are never included. Proceed?',
+      confirmLabel: 'Grant Consent',
+      onConfirm: async () => {
+        try {
+          const snapshot = buildMyBackupSnapshot();
+          await updateAdminBackupConsent(true, snapshot);
+          toast('Admin backup consent saved');
+          await renderGoogleDrivePanel();
+        } catch (err) {
+          showDriveFeedback(err instanceof Error ? err.message : 'Could not save admin backup consent.');
+        }
+      },
+    });
+  });
+
+  document.getElementById('gdrive-consent-revoke-btn')?.addEventListener('click', () => {
+    openGDriveConfirmModal({
+      title: 'Revoke Admin Backup Consent',
+      body: 'This immediately revokes your consent and deletes your staged admin backup snapshot from Bitacorner.',
+      confirmLabel: 'Revoke Consent',
+      onConfirm: async () => {
+        try {
+          await updateAdminBackupConsent(false);
+          toast('Admin backup consent revoked');
+          await renderGoogleDrivePanel();
+        } catch (err) {
+          showDriveFeedback(err instanceof Error ? err.message : 'Could not revoke admin backup consent.');
+        }
+      },
+    });
+  });
+
+  document.getElementById('gdrive-admin-connect-btn')?.addEventListener('click', async () => {
+    try {
+      await connectGoogleDrive('admin');
+      toast('Admin Google Drive connected — verify schema to enable');
+      await renderGoogleDrivePanel();
+    } catch (err) {
+      showDriveFeedback(err instanceof Error ? err.message : 'Could not connect Admin Google Drive.');
+    }
+  });
+
+  document.getElementById('gdrive-admin-disconnect-btn')?.addEventListener('click', () => {
+    openGDriveConfirmModal({
+      title: 'Disconnect Admin Google Drive',
+      body: 'Revoke and remove the stored Admin Google Drive destination credentials?',
+      confirmLabel: 'Disconnect Admin Drive',
+      onConfirm: async () => {
+        try {
+          await disconnectGoogleDrive('admin');
+          toast('Admin Google Drive disconnected');
+          await renderGoogleDrivePanel();
+        } catch (err) {
+          showDriveFeedback(err instanceof Error ? err.message : 'Could not disconnect Admin Google Drive.');
+        }
+      },
+    });
+  });
+
+  document.getElementById('gdrive-admin-verify-btn')?.addEventListener('click', async () => {
+    try {
+      const nextEnabled = !(adminDest?.enabled);
+      await verifyAdminDriveDestination(nextEnabled);
+      toast(nextEnabled ? 'Admin Drive schema verified & enabled' : 'Admin Drive destination disabled');
+      await renderGoogleDrivePanel();
+    } catch (err) {
+      showDriveFeedback(err instanceof Error ? err.message : 'Could not update admin destination verification.');
+    }
+  });
+
+  document.getElementById('gdrive-admin-backup-btn')?.addEventListener('click', () => {
+    openGDriveConfirmModal({
+      title: 'Run Admin Consented Backup',
+      body: `Upload profile, account settings, and posts for ${adminDest?.consentedUsersCount ?? 0} explicitly consented user(s) into Admin Google Drive ("Bitacorner Admin Backups")? No messages are included.`,
+      confirmLabel: 'Run Admin Backup',
+      onConfirm: async () => {
+        try {
+          const result = await backupConsentedUsersToAdminDrive();
+          toast(`Admin backup saved (${result.backedUpCount} consented user(s))`);
+          await renderGoogleDrivePanel();
+        } catch (err) {
+          showDriveFeedback(err instanceof Error ? err.message : 'Admin Google Drive backup failed.');
+        }
+      },
+    });
+  });
+}
+
+function showPremiumFeature(): void {
+  openModal(`
+    <div class="sheet-title">Premium Features</div>
+    <p class="bottom-sheet-copy">This feature is only accessible to Premium members on Bitacorner. Join Premium now to start getting paid when people chat with you.</p>
+    <button class="btn primary" id="modal-premium-btn">Upgrade to Premium member</button>
+  `);
+  document.getElementById('modal-premium-btn')?.addEventListener('click', () => {
+    closeModal();
+    toast('Premium billing is not enabled yet');
+  });
+}
+
+function renderProfilePostsOnly(): void {
+  const myPosts = currentUser ? postsList.filter((p) => p.authorUid === currentUser?.uid) : [];
+  const listEl = document.getElementById('profile-posts-list');
+  const countBtn = document.getElementById('profile-posts-count-btn');
+  const followingEl = document.getElementById('profile-following-count');
+  const followersEl = document.getElementById('profile-followers-count');
+  const ratingEl = document.getElementById('profile-rating-value');
+  if (countBtn) countBtn.textContent = `Posts (${myPosts.length})`;
+  if (followingEl) followingEl.textContent = String(followingList.length);
+  if (followersEl) followersEl.textContent = String(followersList.length);
+  if (ratingEl && currentUser) {
+    const stats = getUserRatingStats(currentUser.uid);
+    ratingEl.textContent = stats.count ? `${stats.avg} (${stats.count})` : '0.0';
+  }
+  if (!listEl) return;
+
+  const nextSig = getPostsListSignature(myPosts, 'profile');
+  if (listEl.dataset.sig === nextSig) return;
+  if (hasActiveVideoPlayback(listEl)) return;
+  listEl.dataset.sig = nextSig;
+
+  listEl.innerHTML = myPosts.length
+    ? myPosts.map((p) => renderPostCardHtml(p)).join('')
+    : '<div class="empty" style="padding-top:32px">No timeline posts to show.</div>';
+
+  bindPostCardActions(listEl);
+}
+
+function openFollowConnectionModal(mode: 'following' | 'followers'): void {
+  if (!currentUser) {
+    requireSignedInModal('view connections');
+    return;
+  }
+  const items = mode === 'following' ? followingList : followersList;
+  const rowsHtml = items.length
+    ? items
+        .map((f) => {
+          const uid = mode === 'following' ? f.targetUid : f.followerUid;
+          const prof = publicProfiles.find((p) => p.uid === uid);
+          const name = prof?.name || (mode === 'following' ? `@${f.targetUsername}` : 'Member');
+          const username = prof?.username || (mode === 'following' ? f.targetUsername : uid.slice(0, 8));
+          return `
+            <div class="account-row" data-conn-uid="${escapeHtml(uid)}">
+              <span><b>${escapeHtml(name)}</b> <span class="handle-short">@${escapeHtml(username)}</span></span>
+              <span class="arrow">›</span>
+            </div>`;
+        })
+        .join('')
+    : `<p style="color:#78847d;font-size:13px;margin:16px 0">No ${mode} yet.</p>`;
+
+  openModal(`
+    <h2>${mode === 'following' ? 'Following' : 'Followers'} (${items.length})</h2>
+    <div style="text-align:left;max-height:280px;overflow:auto;margin-top:12px">${rowsHtml}</div>
+  `);
+  document.querySelectorAll<HTMLElement>('[data-conn-uid]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const uid = el.dataset.connUid;
+      if (uid) openPersonModal(uid);
+    });
+  });
+}
+
+function openWorkspaceConfirmModal(params: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => Promise<void>;
+}): void {
+  openModal(`
+    <div class="sheet-title">${escapeHtml(params.title)}</div>
+    <p class="bottom-sheet-copy">${escapeHtml(params.message)}</p>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+      <button class="btn" id="ws-confirm-cancel">Cancel</button>
+      <button class="btn primary" id="ws-confirm-proceed">${escapeHtml(params.confirmLabel)}</button>
+    </div>
+  `);
+  document.getElementById('ws-confirm-cancel')?.addEventListener('click', closeModal);
+  document.getElementById('ws-confirm-proceed')?.addEventListener('click', async () => {
+    const btn = document.getElementById('ws-confirm-proceed') as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    closeModal();
+    try {
+      await params.onConfirm();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Workspace operation failed');
+    }
+  });
+}
+
+async function renderAccount(
+  which: AccountSubtab = activeAccountSubtab
+): Promise<void> {
+  if (which !== 'Maps') {
+    resetMapsStateOnUnmount();
+  }
+  activeAccountSubtab = which;
+  if (which === 'GoogleDrive') {
+    await renderGoogleDrivePanel();
+    return;
+  }
+  if (which === 'Workspace') {
+    await renderWorkspaceHub({
+      container: contentEl,
+      escapeHtml,
+      toast,
+      confirmAction: openWorkspaceConfirmModal,
+      titleLabel: t('workspaceLabel'),
+      onBack: () => void renderAccount('Settings'),
+    });
+    return;
+  }
+  if (which === 'Maps') {
+    await renderMapsExplorer({
+      container: contentEl,
+      escapeHtml,
+      toast,
+      titleLabel: t('mapsLabel'),
+      onBack: () => void renderAccount('Settings'),
+      onUsePlaceInPost: (place) => {
+        if (!currentUser || !publicProfile) {
+          requireSignedInModal('share a place post');
+          return;
+        }
+        const summary = place.formattedAddress
+          ? `${place.displayName} — ${place.formattedAddress}`
+          : place.displayName;
+        openWorkspaceConfirmModal({
+          title: 'Share Place on Timeline?',
+          message: `Publish a public Timeline update with "${summary}"?`,
+          confirmLabel: 'Publish Post',
+          onConfirm: async () => {
+            if (!publicProfile) return;
+            await createPost(publicProfile, `Meetup spot: ${summary}`, 'public');
+            toast('Place shared on Timeline');
+            void showTab('Timeline');
+          },
+        });
+      },
+    });
+    return;
+  }
+
+  if (which === 'Blocked') {
+    contentEl.innerHTML = `
+      <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 16px">
+        <button class="icon-btn" id="blocked-back">←</button><b>${escapeHtml(t('blockedAccounts'))}</b>
+      </div>
+      ${
+        blocksList.length
+          ? blocksList
+              .map(
+                (b) => `
+              <div class="account-row">
+                <span><b>${escapeHtml(b.blockedName)}</b> <span class="handle-short">@${escapeHtml(b.blockedUsername)}</span></span>
+                <button class="btn" data-unblock-uid="${escapeHtml(b.blockedUid)}">Unblock</button>
+              </div>`
+              )
+              .join('')
+          : `<div class="empty" style="height:65vh;display:grid;place-items:center">You currently don't have any blocked account.</div>`
+      }`;
+    document.getElementById('blocked-back')?.addEventListener('click', () => void renderAccount('Settings'));
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-unblock-uid]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!currentUser) return;
+        const targetUid = btn.dataset.unblockUid;
+        if (!targetUid) return;
+        await unblockUser(currentUser.uid, targetUid);
+        blocksList = await fetchMyBlocks(currentUser.uid);
+        toast('Account unblocked');
+        await renderAccount('Blocked');
+      });
+    });
+    return;
+  }
+
+  if (which === 'Settings') {
+    const available = privateProfile?.availableToTalk ?? true;
+    const isPublic = publicProfile?.isPublic ?? true;
+    const name = privateProfile?.name || 'Your name';
+    const username = privateProfile?.username || 'username';
+    const email = privateProfile?.email || 'Not signed in';
+    const category = publicProfile?.category || 'Not selected';
+    const langPref = getSavedLanguageSetting();
+    const browserPerm = getBrowserNotificationPermission();
+
+    contentEl.innerHTML = `
+      <div class="profile-tabs">
+        <button id="acc-tab-profile">${escapeHtml(t('profileTab'))}</button>
+        <button class="selected" id="acc-tab-settings">${escapeHtml(t('settingsTab'))}</button>
+      </div>
+      <section class="settings-group">
+        <h4>PREMIUM USER DETAILS</h4>
+        <div class="account-row" data-premium="1"><span class="linkval">Chat Fee</span><span><b>Edit</b> <span class="arrow">›</span></span></div>
+        <div class="account-row no-border" data-premium="1"><span class="linkval">Blue Verification Mark</span><span><b>Edit</b> <span class="arrow">›</span></span></div>
+      </section>
+      <section class="settings-group">
+        <h4>BASIC USER DETAILS</h4>
+        <div class="account-row" id="row-edit-photo"><span class="linkval">${escapeHtml(t('profilePhoto'))}</span><span><b>${escapeHtml(getMemberPhotoUrl(currentUser?.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</b> <span class="arrow">›</span></span></div>
+        <div class="account-row" id="row-edit-category"><span class="linkval">${escapeHtml(t('primaryCategory'))}</span><span><b>${escapeHtml(category)}</b> <span class="arrow">›</span></span></div>
+        <div class="account-row" id="row-edit-name"><span class="label">Legal / Professional name</span><span class="value">${escapeHtml(name)}</span><span class="arrow">›</span></div>
+        <div class="account-row" id="row-edit-username"><span class="label">Username</span><span class="value">@${escapeHtml(username)}</span><span class="arrow">›</span></div>
+        <div class="account-row"><span class="label">Email</span><span class="value">${escapeHtml(email)}</span></div>
+        <div class="account-row" id="row-edit-bio"><span class="label">Bio</span><span class="value">${privateProfile?.bio ? 'Edit' : 'Add bio'}</span><span class="arrow">›</span></div>
+        <div class="account-row" id="row-toggle-avail"><span class="label">${escapeHtml(t('availableToTalk'))}</span><input class="availability" type="checkbox" ${available ? 'checked' : ''} aria-label="Available to talk"></div>
+        <div class="account-row no-border" id="row-toggle-public"><span class="label">Show profile in Search</span><input class="availability" type="checkbox" ${isPublic ? 'checked' : ''} aria-label="Show profile in Search"></div>
+      </section>
+      <section class="settings-group">
+        <h4>NOTIFICATIONS & ALERTS</h4>
+        <div class="account-row" id="row-notif-ann"><span class="label">${escapeHtml(t('notifAnnouncements'))}</span><input class="availability" type="checkbox" ${notifSettings?.announcements !== false ? 'checked' : ''} aria-label="Announcements"></div>
+        <div class="account-row" id="row-notif-pm"><span class="label">${escapeHtml(t('notifPrivate'))}</span><input class="availability" type="checkbox" ${notifSettings?.privateMessages !== false ? 'checked' : ''} aria-label="Private messages"></div>
+        <div class="account-row" id="row-notif-grp"><span class="label">${escapeHtml(t('notifGroup'))}</span><input class="availability" type="checkbox" ${notifSettings?.groupAlerts !== false ? 'checked' : ''} aria-label="Group alerts"></div>
+        <div class="account-row no-border" id="row-notif-browser"><span class="label">Browser push alerts</span><span class="value">${escapeHtml(browserPerm)}</span><span class="arrow">›</span></div>
+      </section>
+      <section class="settings-group">
+        <h4>STORAGE & LANGUAGE</h4>
+        ${
+          !getPwaInstallState().isInstalled
+            ? `<div class="account-row" id="row-pwa-install"><span class="linkval">Install Bitacorner App</span><span><b>Install</b> <span class="arrow">›</span></span></div>`
+            : ''
+        }
+        <div class="account-row" id="row-workspace"><span class="linkval">${escapeHtml(t('workspaceLabel'))}</span><span><b>Open</b> <span class="arrow">›</span></span></div>
+        <div class="account-row" id="row-maps"><span class="linkval">${escapeHtml(t('mapsLabel'))}</span><span><b>Open</b> <span class="arrow">›</span></span></div>
+        <div class="account-row" id="row-gdrive"><span class="label">${escapeHtml(t('gdriveLabel'))}</span><span class="value" id="row-gdrive-status">${currentUser ? 'Checking...' : 'Sign in'}</span><span class="arrow">›</span></div>
+        <div class="account-row" id="row-download-video-zip"><span class="linkval">${escapeHtml(t('downloadServerZip'))}</span><span><b>${escapeHtml(t('downloadBtn'))}</b> <span class="arrow">›</span></span></div>
+        <div class="account-row no-border" id="row-language"><span class="label">${escapeHtml(t('languageLabel'))}</span><span class="value">${escapeHtml(LANGUAGE_LABELS[langPref])}</span><span class="arrow">›</span></div>
+      </section>
+      <section class="settings-group">
+        <h4>CONNECTIONS</h4>
+        <div class="account-row" id="row-invite-friends"><span class="linkval">${escapeHtml(t('inviteFriends'))}</span><span><b>${escapeHtml(t('shareLink'))}</b> <span class="arrow">›</span></span></div>
+        <div class="account-row no-border" id="row-blocked"><span class="label">${escapeHtml(t('blockedAccounts'))}</span><span class="value">${blocksList.length}</span><span class="arrow">›</span></div>
+      </section>
+      <div style="text-align:center;color:#8b958f;font-size:12px;margin:22px 0 12px">Bitacorner · ${currentUser ? 'Connected' : 'Guest mode'}</div>
+      <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+        ${
+          currentUser
+            ? `<button class="btn" id="switch-account-btn">${escapeHtml(t('switchAccount'))}</button>
+               <button class="btn" id="logout-btn">${escapeHtml(t('logOut'))}</button>`
+            : `<button class="btn primary" id="settings-signin-btn">${escapeHtml(t('signInGoogle'))}</button>`
+        }
+      </div>`;
+
+    if (currentUser) {
+      void getGoogleDriveStatus().then((st) => {
+        const el = document.getElementById('row-gdrive-status');
+        if (!el) return;
+        if (!st.backendAvailable) el.textContent = 'Unavailable';
+        else if (st.connected) el.textContent = 'Connected';
+        else if (st.configured) el.textContent = 'Ready';
+        else el.textContent = 'Setup Incomplete';
+      });
+    }
+
+    document.getElementById('acc-tab-profile')?.addEventListener('click', () => void renderAccount('Profile'));
+    document.getElementById('acc-tab-settings')?.addEventListener('click', () => void renderAccount('Settings'));
+    contentEl.querySelectorAll('[data-premium]').forEach((el) => el.addEventListener('click', showPremiumFeature));
+    document.getElementById('row-edit-photo')?.addEventListener('click', () => openProfilePhotoModal());
+    document.getElementById('row-edit-category')?.addEventListener('click', () => openDetailEditor('category'));
+    document.getElementById('row-edit-name')?.addEventListener('click', () => openDetailEditor('name'));
+    document.getElementById('row-edit-username')?.addEventListener('click', () => openDetailEditor('username'));
+    document.getElementById('row-edit-bio')?.addEventListener('click', () => openDetailEditor('bio'));
+    document.getElementById('row-language')?.addEventListener('click', () => openDetailEditor('language'));
+    document.getElementById('row-pwa-install')?.addEventListener('click', () => openPwaInstallModal());
+    document.getElementById('row-workspace')?.addEventListener('click', () => void renderAccount('Workspace'));
+    document.getElementById('row-maps')?.addEventListener('click', () => void renderAccount('Maps'));
+    document.getElementById('row-gdrive')?.addEventListener('click', () => void renderAccount('GoogleDrive'));
+    document.getElementById('row-download-video-zip')?.addEventListener('click', async () => {
+      try {
+        await downloadVideoRouterZip();
+        toast(t('zipDownloadedToast'));
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Download failed');
+      }
+    });
+    document.getElementById('row-invite-friends')?.addEventListener('click', () => openInviteFriendsModal());
+    document.getElementById('row-blocked')?.addEventListener('click', () => void renderAccount('Blocked'));
+
+    document.getElementById('row-toggle-avail')?.addEventListener('click', async () => {
+      if (!currentUser || !privateProfile) {
+        requireSignedInModal('update availability');
+        return;
+      }
+      const next = !privateProfile.availableToTalk;
+      await updateMyProfiles(currentUser.uid, { availableToTalk: next });
+      await refreshAuthenticatedData();
+      await renderAccount('Settings');
+      toast(next ? 'You are available to talk' : 'You are not available to talk');
+    });
+
+    document.getElementById('row-toggle-public')?.addEventListener('click', async () => {
+      if (!currentUser || !publicProfile) {
+        requireSignedInModal('update profile visibility');
+        return;
+      }
+      const next = !publicProfile.isPublic;
+      await updateMyProfiles(currentUser.uid, { isPublic: next });
+      publicProfile = { ...publicProfile, isPublic: next };
+      await renderAccount('Settings');
+      toast(next ? 'Profile visible in Search' : 'Profile hidden from Search');
+    });
+
+    const wireNotifToggle = (
+      id: string,
+      field: 'announcements' | 'privateMessages' | 'groupAlerts'
+    ) => {
+      document.getElementById(id)?.addEventListener('click', async () => {
+        if (!currentUser || !notifSettings) {
+          requireSignedInModal('change notification settings');
+          return;
+        }
+        const next = !notifSettings[field];
+        await updateNotificationSettings(currentUser.uid, { [field]: next });
+        notifSettings = { ...notifSettings, [field]: next };
+        renderTopbar();
+        await renderAccount('Settings');
+        toast('Notification preference saved');
+      });
+    };
+    wireNotifToggle('row-notif-ann', 'announcements');
+    wireNotifToggle('row-notif-pm', 'privateMessages');
+    wireNotifToggle('row-notif-grp', 'groupAlerts');
+
+    document.getElementById('row-notif-browser')?.addEventListener('click', async () => {
+      const currentPerm = getBrowserNotificationPermission();
+      if (currentPerm === 'unsupported') {
+        toast(t('notifUnsupportedHint'));
+        return;
+      }
+      if (currentPerm === 'denied') {
+        toast(t('notifDeniedHint'));
+        return;
+      }
+      const perm = await requestBrowserNotificationPermission();
+      await renderAccount('Settings');
+      if (perm === 'granted') {
+        toast('Browser alerts enabled');
+      } else if (perm === 'denied') {
+        toast(t('notifDeniedHint'));
+      } else if (perm === 'unsupported') {
+        toast(t('notifUnsupportedHint'));
+      } else {
+        toast(`Permission: ${perm}`);
+      }
+    });
+
+    document.getElementById('switch-account-btn')?.addEventListener('click', () => {
+      void handleGoogleLogin();
+    });
+    document.getElementById('logout-btn')?.addEventListener('click', async () => {
+      await signOutUser();
+      toast('Signed out');
+    });
+    document.getElementById('settings-signin-btn')?.addEventListener('click', () => {
+      void handleGoogleLogin();
+    });
+    return;
+  }
+
+  const name = privateProfile?.name || 'Your name';
+  const username = privateProfile?.username || 'username';
+  const myPosts = currentUser ? postsList.filter((p) => p.authorUid === currentUser?.uid) : [];
+  const ratingStats = currentUser ? getUserRatingStats(currentUser.uid) : { avg: '0.0', count: 0 };
+
+  contentEl.innerHTML = `
+    <div class="profile-tabs">
+      <button class="selected" id="acc-tab-profile">${escapeHtml(t('profileTab'))}</button>
+      <button id="acc-tab-settings">${escapeHtml(t('settingsTab'))}</button>
+    </div>
+    <div style="padding-top:22px">
+      <form id="profile-quick-post" style="display:flex;gap:8px;align-items:center">
+        <input id="profile-post-input" maxlength="${POST_MAX}" placeholder="${escapeHtml(t('postPlaceholder'))}" style="flex:1;background:#f3f4f3;border:0;border-radius:14px;padding:14px;color:var(--ink);font:inherit">
+        <button type="button" class="btn" id="profile-add-video-btn" style="flex:none;white-space:nowrap">+ ${escapeHtml(t('addVideoBtn'))}</button>
+      </form>
+      <h3 style="font-size:13px;color:#397bd1;margin:17px 0;cursor:pointer" id="profile-category-heading">${escapeHtml(publicProfile?.category || t('chooseCategoryTitle'))} · ${escapeHtml(privateProfile?.tier || 'Basic')} Member</h3>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        ${
+          currentUser
+            ? `<button type="button" id="profile-avatar-btn" class="avatar-btn" aria-label="${escapeHtml(t('profilePhoto'))}"><div class="avatar-large" style="width:102px;height:102px">${avatarHtml(name, getMemberPhotoUrl(currentUser.uid, publicProfile?.photoUrl))}</div></button>`
+            : `<div class="avatar-large" style="width:102px;height:102px">${avatarHtml(null)}</div>`
+        }
+        ${
+          currentUser
+            ? `<button class="btn" id="profile-edit-photo-btn">${escapeHtml(getMemberPhotoUrl(currentUser.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</button>
+               <button class="btn" id="profile-invite-btn">${escapeHtml(t('inviteFriends'))}</button>
+               <button class="btn" id="profile-edit-bio-btn">Edit Bio</button>
+               <button class="btn" id="profile-workspace-btn">Workspace</button>
+               <button class="btn" id="profile-maps-btn">Map</button>
+               <button class="btn primary" id="profile-edit-settings-btn">${escapeHtml(t('settingsTab'))}</button>
+               <button class="btn" id="profile-switch-btn">${escapeHtml(t('switchAccount'))}</button>`
+            : `<button class="btn primary" id="profile-signin-btn">${escapeHtml(t('signInGoogle'))}</button>`
+        }
+      </div>
+      <h3 style="margin:9px 0 0">${escapeHtml(name)}</h3>
+      <div class="handle">@${escapeHtml(username)}</div>
+      <p style="font-size:13px;color:#4f5c55;margin:8px 0 0">${escapeHtml(privateProfile?.bio || '')}</p>
+      <div class="profile-stats">
+        <div><span>Rating ★</span><b id="profile-rating-value">${ratingStats.count ? `${ratingStats.avg} (${ratingStats.count})` : '0.0'}</b></div>
+        <button type="button" id="profile-following-btn" style="border:0;background:none;padding:0;font:inherit;cursor:pointer"><span>Following</span><b id="profile-following-count">${followingList.length}</b></button>
+        <button type="button" id="profile-followers-btn" style="border:0;background:none;padding:0;font:inherit;cursor:pointer"><span>Followers</span><b id="profile-followers-count">${followersList.length}</b></button>
+      </div>
+      <div class="profile-tabs" style="gap:20px">
+        <button class="selected" id="profile-posts-count-btn">Posts (${myPosts.length})</button>
+      </div>
+      <div id="profile-posts-list" style="padding-top:16px"></div>
+    </div>`;
+
+  renderProfilePostsOnly();
+
+  document.getElementById('profile-add-video-btn')?.addEventListener('click', () => {
+    void showTab('Timeline');
+  });
+  document.getElementById('profile-following-btn')?.addEventListener('click', () => openFollowConnectionModal('following'));
+  document.getElementById('profile-followers-btn')?.addEventListener('click', () => openFollowConnectionModal('followers'));
+  document.getElementById('acc-tab-profile')?.addEventListener('click', () => void renderAccount('Profile'));
+  document.getElementById('acc-tab-settings')?.addEventListener('click', () => void renderAccount('Settings'));
+  document.getElementById('profile-category-heading')?.addEventListener('click', () => {
+    if (currentUser) openPrimaryCategoryOnboardingModal(false);
+  });
+  document.getElementById('profile-avatar-btn')?.addEventListener('click', () => openProfilePhotoModal());
+  document.getElementById('profile-edit-photo-btn')?.addEventListener('click', () => openProfilePhotoModal());
+  document.getElementById('profile-invite-btn')?.addEventListener('click', () => openInviteFriendsModal());
+  document.getElementById('profile-edit-bio-btn')?.addEventListener('click', () => openDetailEditor('bio'));
+  document.getElementById('profile-workspace-btn')?.addEventListener('click', () => void renderAccount('Workspace'));
+  document.getElementById('profile-maps-btn')?.addEventListener('click', () => void renderAccount('Maps'));
+  document.getElementById('profile-edit-settings-btn')?.addEventListener('click', () => void renderAccount('Settings'));
+  document.getElementById('profile-switch-btn')?.addEventListener('click', () => void handleGoogleLogin());
+  document.getElementById('profile-signin-btn')?.addEventListener('click', () => void handleGoogleLogin());
+  document.getElementById('profile-quick-post')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('publish a post');
+      return;
+    }
+    const input = document.getElementById('profile-post-input') as HTMLInputElement;
+    const text = input.value.trim();
+    if (!text) return;
+    await createPost(publicProfile, text, 'public');
+    input.value = '';
+    toast('Post published');
+  });
+}
+
+function renderNotificationAlertsOnly(): void {
+  const container = document.getElementById('notif-alerts-list');
+  if (!container || !currentUser) return;
+  const filteredNotifs = visibleNotifications();
+  const isAdminUser = currentUser.email === 'muyimbwad3@gmail.com' && currentUser.emailVerified;
+  const hasUnread = filteredNotifs.some((n) => !n.read);
+
+  let html = '';
+  if (notifSettings?.announcements !== false) {
+    if (announcementsList.length) {
+      html += announcementsList
+        .map(
+          (a) => `
+          <div style="background:#effaff;border-radius:12px;padding:12px 14px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+            <div>
+              <b style="font-size:13px;color:#1a5267">${escapeHtml(a.title)}</b>
+              <p style="margin:4px 0 0;font-size:12px;color:#27444f">${escapeHtml(a.body)}</p>
+            </div>
+            ${isAdminUser ? `<button type="button" class="more" data-ann-delete="${escapeHtml(a.id)}" style="color:#c93b3b;font-size:12px">Delete</button>` : ''}
+          </div>`
+        )
+        .join('');
+    } else {
+      html += `<p style="font-size:12px;color:#78847d;margin-bottom:16px">No active announcements.</p>`;
+    }
+  }
+
+  html += `<div class="section-head" style="margin-top:14px"><h2>Alerts</h2><span style="display:flex;gap:12px;align-items:center">${hasUnread ? '<button class="more" id="notif-mark-all">Mark all read</button>' : ''}<button class="more" id="notif-settings-link">${escapeHtml(t('settingsTab'))}</button></span></div>`;
+  html += filteredNotifs.length
+    ? filteredNotifs
+        .map(
+          (n) => `
+          <div class="notif-item ${n.read ? '' : 'unread'}" data-notif-id="${escapeHtml(n.id)}">
+            <div>
+              <div>${escapeHtml(n.text)}</div>
+              <small style="color:#8b958f">${escapeHtml(formatTime(n.createdAt))}</small>
+            </div>
+            <span style="display:flex;align-items:center;gap:8px;flex:none">
+              ${n.read ? '' : '<span class="price" style="color:#087c58;background:#e8f8f2">New</span>'}
+              <button type="button" class="icon-btn" data-notif-delete="${escapeHtml(n.id)}" aria-label="Delete notification" style="font-size:15px;padding:2px 4px;color:#8b958f">×</button>
+            </span>
+          </div>`
+        )
+        .join('')
+    : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></div><h2>No notifications</h2><p>Follows, requests, and message alerts appear here.</p></div>`;
+
+  container.innerHTML = html;
+
+  container.querySelectorAll<HTMLButtonElement>('[data-ann-delete]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.annDelete;
+      if (!id) return;
+      await deleteAnnouncement(id);
+      toast('Announcement deleted');
+    });
+  });
+
+  document.getElementById('notif-mark-all')?.addEventListener('click', async () => {
+    await markAllNotificationsRead(filteredNotifs);
+    notificationsList = notificationsList.map((n) => ({ ...n, read: true }));
+    renderNotificationAlertsOnly();
+    syncTabBadges();
+    toast('All notifications marked read');
+  });
+
+  document.getElementById('notif-settings-link')?.addEventListener('click', () => {
+    activeAccountSubtab = 'Settings';
+    void showTab('Account');
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-notif-delete]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.notifDelete;
+      if (!id) return;
+      await deleteNotification(id);
+      notificationsList = notificationsList.filter((n) => n.id !== id);
+      renderNotificationAlertsOnly();
+      syncTabBadges();
+    });
+  });
+
+  container.querySelectorAll<HTMLElement>('[data-notif-id]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const id = el.dataset.notifId;
+      if (!id || !currentUser) return;
+      const notif = notificationsList.find((n) => n.id === id);
+      await markNotificationRead(id);
+
+      if (notif && (notif.type === 'message' || notif.type === 'group_message')) {
+        chatsList = await fetchMyChats(currentUser.uid);
+        let targetChat: ChatRecord | null = null;
+        if (notif.type === 'group_message') {
+          const groupMatch = notif.text.match(/^\[([^\]]+)\]/);
+          const groupTitle = groupMatch?.[1];
+          targetChat =
+            chatsList.find(
+              (c) =>
+                c.isGroup &&
+                (groupTitle ? c.title === groupTitle : c.participantIds.includes(notif.actorUid))
+            ) ?? null;
+        } else {
+          targetChat =
+            chatsList.find(
+              (c) => !c.isGroup && c.participantIds.includes(notif.actorUid)
+            ) ?? null;
+        }
+        activeChat = targetChat;
+        await showTab('Chat');
+        return;
+      }
+
+      if (notif?.type === 'request') {
+        await showTab('Requests');
+        return;
+      }
+
+      if (notif?.type === 'like' || notif?.type === 'comment') {
+        await showTab('Timeline');
+        return;
+      }
+
+      if (notif?.type === 'follow' || notif?.type === 'invite') {
+        openPersonModal(notif.actorUid);
+        return;
+      }
+
+      renderNotificationAlertsOnly();
+    });
+  });
+}
+
+async function showNotifications(): Promise<void> {
+  cleanupChatSubscription();
+  activeTab = '';
+  syncTabHighlight('');
+  searchWrapEl.style.display = 'none';
+  renderTopbar(t('notificationsTitle'));
+
+  if (!currentUser) {
+    contentEl.innerHTML = `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></div><h2>Sign in for notifications</h2><p>Notifications sync once you sign in with Google.</p></div>`;
+    return;
+  }
+
+  announcementsList = await fetchAnnouncements();
+  const isAdminUser = currentUser.email === 'muyimbwad3@gmail.com' && currentUser.emailVerified;
+
+  let headerHtml = '';
+  if (notifSettings?.announcements !== false) {
+    headerHtml += `<div class="section-head" style="margin-top:8px"><h2>${escapeHtml(t('announcementsTitle'))}</h2></div>`;
+    if (isAdminUser) {
+      headerHtml += `
+        <form id="announce-form" style="margin-bottom:14px;background:#f4f7f5;padding:12px;border-radius:12px">
+          <input id="announce-title" maxlength="80" placeholder="Announcement title" style="width:100%;border:1px solid #d8dedb;border-radius:8px;padding:8px 10px;font:inherit;margin-bottom:8px;background:#fff">
+          <input id="announce-body" maxlength="400" placeholder="Announcement message..." style="width:100%;border:1px solid #d8dedb;border-radius:8px;padding:8px 10px;font:inherit;margin-bottom:8px;background:#fff">
+          <button class="btn primary" type="submit">Publish Announcement</button>
+        </form>`;
+    }
+  }
+
+  contentEl.innerHTML = `${headerHtml}<div id="notif-alerts-list"></div>`;
+  renderNotificationAlertsOnly();
+
+  document.getElementById('announce-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const titleEl = document.getElementById('announce-title') as HTMLInputElement;
+    const bodyEl = document.getElementById('announce-body') as HTMLInputElement;
+    if (titleEl.value.trim().length < 2 || bodyEl.value.trim().length < 2) {
+      toast('Enter title and message');
+      return;
+    }
+    await createAnnouncement(currentUser.uid, titleEl.value, bodyEl.value);
+    titleEl.value = '';
+    bodyEl.value = '';
+    toast('Announcement published');
+  });
+}
+
+async function renderCurrentView(): Promise<void> {
+  if (activeTab === 'Search') {
+    renderSearch(searchInputEl.value);
+  } else if (activeTab === 'Timeline') {
+    await renderTimeline(searchInputEl.value);
+  } else if (activeTab === 'Chat') {
+    await renderMessages(searchInputEl.value);
+  } else if (activeTab === 'Wallet') {
+    renderWallet(activeWalletSubtab);
+  } else if (activeTab === 'Requests') {
+    await renderRequests(activeRequestSubtab);
+  } else if (activeTab === 'Account') {
+    await renderAccount(activeAccountSubtab);
+  }
+}
+
+async function showTab(tab: TabName): Promise<void> {
+  if (tab !== 'Chat') {
+    cleanupChatSubscription();
+    activeChat = null;
+  }
+  if (tab !== 'Account') {
+    resetMapsStateOnUnmount();
+  }
+  activeSearchFilterMode = '';
+  activeCategoryFilter = '';
+  if (tab === 'Timeline' && activeTab !== 'Timeline') {
+    timelineVisitPrevSec = timelineSeenSec;
+  }
+  if (tab === 'Requests' && activeTab !== 'Requests') {
+    reqsVisitPrevSec = reqsSeenSec;
+  }
+  activeTab = tab;
+  syncTabHighlight(tab);
+  renderTopbar();
+
+  const hideSearch = tab === 'Wallet' || tab === 'Requests' || tab === 'Account' || tab === '';
+  searchWrapEl.style.display = hideSearch ? 'none' : '';
+  searchInputEl.value = '';
+  searchInputEl.placeholder =
+    tab === 'Search'
+      ? t('searchPeople')
+      : tab === 'Chat'
+      ? t('searchChats')
+      : `Search ${tab.toLowerCase()}`;
+
+  await renderCurrentView();
+}
+
+function runOneSecondLiveTick(): void {
+  if (document.visibilityState !== 'visible' || !currentUser) return;
+  autoReloadTickCount += 1;
+  maybeTouchPresence(false);
+
+  if (pointerDownActive || Date.now() - lastPointerUpMs < 350) return;
+  if (overlayEl.classList.contains('show') || document.getElementById('detailpage')) return;
+
+  const activeEl = document.activeElement;
+  const editingInsideContent =
+    activeEl instanceof HTMLElement &&
+    contentEl.contains(activeEl) &&
+    (activeEl.tagName === 'INPUT' ||
+      activeEl.tagName === 'TEXTAREA' ||
+      activeEl.tagName === 'SELECT');
+
+  if (activeTab === 'Chat') {
+    if (activeChat) {
+      refreshActiveChatTick?.();
+    } else if (!editingInsideContent) {
+      void renderMessages(searchInputEl.value, true);
+    }
+    return;
+  }
+
+  if (activeTab === 'Timeline') {
+    renderTimelineListOnly(searchInputEl.value);
+    return;
+  }
+
+  if (activeTab === 'Account' && activeAccountSubtab === 'Profile') {
+    renderProfilePostsOnly();
+    return;
+  }
+
+  if (activeTab === '') {
+    renderNotificationAlertsOnly();
+    return;
+  }
+
+  if (editingInsideContent) return;
+
+  if (activeTab === 'Search') {
+    renderSearch(searchInputEl.value);
+  } else if (activeTab === 'Requests') {
+    void renderRequests(activeRequestSubtab, true);
+  }
+}
+
+function startAutoReloadLoop(): void {
+  if (autoReloadTimer !== undefined) window.clearInterval(autoReloadTimer);
+  autoReloadTickCount = 0;
+  autoReloadTimer = window.setInterval(runOneSecondLiveTick, 1000);
+}
+
+function stopAutoReloadLoop(): void {
+  if (autoReloadTimer !== undefined) {
+    window.clearInterval(autoReloadTimer);
+    autoReloadTimer = undefined;
+  }
+}
+
+document.addEventListener('pointerdown', () => {
+  pointerDownActive = true;
+});
+document.addEventListener('pointerup', () => {
+  pointerDownActive = false;
+  lastPointerUpMs = Date.now();
+});
+document.addEventListener('pointercancel', () => {
+  pointerDownActive = false;
+  lastPointerUpMs = Date.now();
+});
+
+document.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = (btn.dataset.tab as TabName) || 'Search';
+    void showTab(tab);
+  });
+});
+
+searchInputEl.addEventListener('input', () => {
+  void renderCurrentView();
+});
+
+overlayEl.addEventListener('click', (e) => {
+  if (e.target === overlayEl) closeModal();
+});
+document.getElementById('modal-close-btn')?.addEventListener('click', closeModal);
+document.getElementById('login-google-btn')?.addEventListener('click', () => {
+  void handleGoogleLogin();
+});
+document.getElementById('login-skip-btn')?.addEventListener('click', () => {
+  skippedLoginOnce = true;
+  loginScreenEl.classList.add('hidden');
+});
+
+initPwaSupport();
+syncOfflineBanner();
+onPwaStateChange(() => {
+  syncOfflineBanner();
+  if (activeTab !== '') renderTopbar();
+  if (activeTab === 'Account' && activeAccountSubtab === 'Settings') {
+    void renderAccount('Settings');
+  }
+});
+applyLocalizedStaticChrome();
+renderTopbar();
+renderSearch();
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    maybeTouchPresence(false);
+    if (activeChat && currentUser) {
+      markChatAsRead(activeChat);
+    }
+    runOneSecondLiveTick();
+  }
+});
+
+installMapsQuotaDefense();
+window.addEventListener('gmp-quota-exceeded', () => {
+  const banner = document.getElementById('gmp-quota-banner');
+  if (banner) banner.hidden = false;
+});
+initWorkspaceAuth();
+
+void completePendingGoogleRedirect().catch(() => undefined);
+
+onAuthStateChanged(auth, async (user) => {
+  authReady = true;
+  currentUser = user;
+
+  if (user) {
+    loginScreenEl.classList.add('hidden');
+    loadChatSeenMap(user.uid);
+    startLiveDataListeners(user.uid);
+    startAutoReloadLoop();
+    try {
+      await refreshAuthenticatedData();
+      syncChatSummaryListeners();
+      maybeTouchPresence(true);
+    } catch (error) {
+      console.error(error);
+      toast('Error loading profile from Firestore');
+    }
+    syncTabHighlight(activeTab);
+    renderTopbar();
+    await renderCurrentView();
+    const openedInvite = await handlePendingInviteIfNeeded();
+    if (
+      !openedInvite &&
+      currentUser &&
+      publicProfile &&
+      !publicProfile.category &&
+      !onboardingCategoryDismissed
+    ) {
+      openPrimaryCategoryOnboardingModal(true);
+    }
+  } else {
+    clearWorkspaceAccessToken();
+    stopAutoReloadLoop();
+    cleanupLiveDataSubscriptions();
+    chatSeenSecMap = {};
+    timelineSeenSec = 0;
+    timelineVisitPrevSec = 0;
+    reqsSeenSec = 0;
+    reqsVisitPrevSec = 0;
+    privateProfile = null;
+    publicProfile = null;
+    notifSettings = null;
+    publicProfiles = [];
+    avatarsMap = new Map();
+    myPrivateAvatarUrl = '';
+    followingList = [];
+    followersList = [];
+    blocksList = [];
+    postsList = [];
+    publicPostsCache = [];
+    myPostsCache = [];
+    followerPostsCache = [];
+    meetupsList = [];
+    publicMeetupsCache = [];
+    myMeetupsCache = [];
+    incomingRequestsList = [];
+    outgoingRequestsList = [];
+    chatsList = [];
+    notificationsList = [];
+    announcementsList = [];
+    ratingsList = [];
+    invitationsList = [];
+    activeSearchFilterMode = '';
+    activeCategoryFilter = '';
+    onboardingCategoryDismissed = false;
+    cleanupChatSubscription();
+    activeChat = null;
+    syncTabBadges();
+    applyLocalizedStaticChrome();
+    if (!skippedLoginOnce) {
+      loginScreenEl.classList.remove('hidden');
+    }
+    renderTopbar();
+    await renderCurrentView();
+  }
+});
