@@ -1,0 +1,101 @@
+name: Bitacorner APK (offline preview)
+
+on:
+  push:
+    branches:
+      - bitacorner-apk-offline-preview-20261214
+    paths:
+      - .github/workflows/bitacorner-apk-offline.yml
+      - android/**
+      - package.json
+      - package-lock.json
+      - index.html
+      - src/**
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out isolated branch
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install web dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Replace unsafe Firebase target with inert build config
+        shell: bash
+        run: |
+          cat > firebase-applet-config.json <<'JSON'
+          {
+            "projectId": "bitacorner-apk-offline-preview",
+            "appId": "1:0:web:00000000000000000000000000",
+            "apiKey": "disabled-no-network",
+            "authDomain": "invalid.local",
+            "firestoreDatabaseId": "(default)",
+            "storageBucket": "bitacorner-apk-offline-preview.invalid",
+            "messagingSenderId": "0",
+            "measurementId": "",
+            "oAuthClientId": "",
+            "recaptchaSiteKey": ""
+          }
+          JSON
+          node --input-type=module -e 'import fs from "node:fs"; const c=JSON.parse(fs.readFileSync("firebase-applet-config.json","utf8")); if(c.projectId!=="bitacorner-apk-offline-preview" || JSON.stringify(c).includes("boss-betting-50105")) process.exit(1)'
+
+      - name: Build original web interface for local assets
+        run: |
+          npm run build -- --base=./
+          test -s dist/index.html
+          if grep -R -n -E 'boss-betting-50105|AIza[[:alnum:]_-]{20,}' dist; then
+            echo 'Unsafe live Firebase target or API key found in web bundle.' >&2
+            exit 1
+          fi
+          grep -R -q 'bitacorner-apk-offline-preview' dist
+
+      - name: Stage the original interface in Android assets
+        run: |
+          mkdir -p android/app/src/main/assets/site
+          cp -R dist/. android/app/src/main/assets/site/
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Gradle 8.9
+        shell: bash
+        run: |
+          curl --fail --location --silent --show-error https://services.gradle.org/distributions/gradle-8.9-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.9/bin" >> "$GITHUB_PATH"
+
+      - name: Build debug APK
+        working-directory: android
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Verify APK file
+        run: |
+          test -s android/app/build/outputs/apk/debug/app-debug.apk
+          file android/app/build/outputs/apk/debug/app-debug.apk
+          sha256sum android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK (7-day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bitacorner-APK-offline-preview
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
