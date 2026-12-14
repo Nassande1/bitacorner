@@ -1,6 +1,0 @@
-{
-  "summary":  "Architecture and UX implementation plan for optional profile photos on Bitacorner across Search, Profile, Chat, and Timeline, supporting device uploads (client-resized and stored in Firebase Storage) and Google profile photos.",
-  "updatedAt":  "2026-12-10T19:07:10.879218283Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}
