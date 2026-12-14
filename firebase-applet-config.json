@@ -1,12 +1,9 @@
 {
-  "projectId": "boss-betting-50105",
-  "appId": "1:690062388580:web:b0e3a1c83f77a7245f1e71",
-  "apiKey": "AIzaSyDNigCs8xQHA-TxwZDWDNW6EKr-QP-xnLA",
-  "authDomain": "boss-betting-50105.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-bitacorneraistud-2af7e1dd-277a-4ca1-93ce-3f78380df54a",
-  "storageBucket": "boss-betting-50105.firebasestorage.app",
-  "messagingSenderId": "690062388580",
-  "measurementId": "",
-  "oAuthClientId": "690062388580-7gdoea7kppbiuteh3p24i3rnd2bi62oq.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "apiKey": "AIzaSyDYH-vLd43527RbqUvOTB1Zuy5y4EUkVwc",
+  "authDomain": "bitacorner-f09a3.firebaseapp.com",
+  "projectId": "bitacorner-f09a3",
+  "storageBucket": "bitacorner-f09a3.firebasestorage.app",
+  "messagingSenderId": "916953127152",
+  "appId": "1:916953127152:web:fdd99fc4ce098ce15f4a35",
+  "firestoreDatabaseId": "(default)"
 }

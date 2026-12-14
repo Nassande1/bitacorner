@@ -1,0 +1,62 @@
+name: Bitacorner online prep validation
+on:
+  push:
+    branches:
+      - bitacorner-online-prep-20261214
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Validate public client config and target project
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const config = JSON.parse(fs.readFileSync('firebase-applet-config.json', 'utf8'));
+          const allowed = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'firestoreDatabaseId'];
+          const keys = Object.keys(config).sort();
+          if (JSON.stringify(keys) !== JSON.stringify([...allowed].sort())) throw new Error('Unexpected Firebase config field; fail closed.');
+          if (config.projectId !== 'bitacorner-f09a3') throw new Error('Firebase projectId is not bitacorner-f09a3.');
+          for (const key of allowed) if (typeof config[key] !== 'string' || !config[key]) throw new Error(`Missing/invalid public config field: ${key}`);
+          if (!/^AIza[\w-]+$/.test(config.apiKey)) throw new Error('Firebase web API key has unexpected format.');
+          console.log('Config schema is public-client-only; target project is bitacorner-f09a3.');
+          NODE
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build Vite UI
+        run: npm run build
+      - name: Verify built runtime uses target and no Boss Betting project
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const root = 'dist';
+          if (!fs.existsSync(root)) throw new Error('Vite dist output is missing.');
+          const files = [];
+          function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const item = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(item);
+              else if (/\.(?:js|mjs|html|css|json|webmanifest)$/i.test(item)) files.push(item);
+            }
+          }
+          walk(root);
+          if (!files.length) throw new Error('No bundled runtime files found.');
+          const contents = files.map(file => [file, fs.readFileSync(file, 'utf8')]);
+          const target = contents.filter(([, text]) => text.includes('bitacorner-f09a3'));
+          if (!target.length) throw new Error('Target Firebase project string is absent from bundled runtime.');
+          const stale = contents.filter(([, text]) => text.includes('boss-betting-50105'));
+          if (stale.length) {
+            console.error('Stale Boss Betting project reference(s) found in bundled runtime:', stale.map(([file]) => file).join(', '));
+            process.exit(1);
+          }
+          console.log(`Verified target project string in ${target.length} runtime file(s); no Boss Betting project references.`);
+          NODE
