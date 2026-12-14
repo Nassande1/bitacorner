@@ -17,6 +17,8 @@ const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
 const DEFAULT_ORIGINS = [
+  'https://bitacorn.cfd',
+  'https://www.bitacorn.cfd',
   'https://bitacorner-f09a3-webapp.web.app',
   'https://bitacorner-f09a3--preview-xxbe2skj.web.app',
 ];

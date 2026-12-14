@@ -1,11 +1,10 @@
-<div align="center">
+# Bitacorner
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Meet people who know. Discover creators, experts, and meetup events at [bitacorn.cfd](https://bitacorn.cfd).
 
-  <h1>Built with AI Studio</h2>
+## Scripts
 
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+- `npm run dev` — Start local development server on port 3000
+- `npm run build` — Build production bundle into `dist/`
+- `npm start` — Run production Node.js server
+- `npm run lint` — Type-check TypeScript and lint Firestore security rules

@@ -14,7 +14,14 @@ import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getRemoteConfig, isSupported, fetchAndActivate, getValue } from 'firebase/remote-config';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const customHost =
+  typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+const resolvedFirebaseConfig =
+  customHost === 'bitacorn.cfd' || customHost === 'www.bitacorn.cfd'
+    ? { ...firebaseConfig, authDomain: 'bitacorn.cfd' }
+    : firebaseConfig;
+
+const app = getApps().length ? getApp() : initializeApp(resolvedFirebaseConfig);
 
 function initCrossBrowserAuth(): Auth {
   try {
@@ -33,7 +40,10 @@ function initCrossBrowserAuth(): Auth {
 }
 
 // Explicitly target the provisioned Firestore database ID
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDatabaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-bitacorneraistud-2af7e1dd-277a-4ca1-93ce-3f78380df54a';
+export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = initCrossBrowserAuth();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('email');

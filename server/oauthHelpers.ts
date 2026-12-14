@@ -6,6 +6,8 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_SESSIONS = 5000;
 
 const DEFAULT_PREVIEW_ORIGINS = [
+  'https://bitacorn.cfd',
+  'https://www.bitacorn.cfd',
   'https://bitacorner-f09a3--preview-xxbe2skj.web.app',
   'https://bitacorner-f09a3-webapp.web.app',
 ];
