@@ -5568,7 +5568,8 @@ async function renderAccount(
         <div class="account-row" id="row-invite-friends"><span class="linkval">${escapeHtml(t('inviteFriends'))}</span><span><b>${escapeHtml(t('shareLink'))}</b> <span class="arrow">›</span></span></div>
         <div class="account-row no-border" id="row-blocked"><span class="label">${escapeHtml(t('blockedAccounts'))}</span><span class="value">${blocksList.length}</span><span class="arrow">›</span></div>
       </section>
-      <div style="text-align:center;color:#8b958f;font-size:12px;margin:22px 0 12px">Bitacorner · ${currentUser ? 'Connected' : 'Guest mode'}</div>
+      <div style="text-align:center;color:#8b958f;font-size:12px;margin:22px 0 8px">Bitacorner · ${currentUser ? 'Connected' : 'Guest mode'}</div>
+      <div style="text-align:center;font-size:12px;margin:0 0 14px"><a href="/privacy.html" target="_blank" rel="noopener noreferrer" style="color:#397bd1;text-decoration:none;font-weight:600">Privacy Policy</a> · <a href="/terms.html" target="_blank" rel="noopener noreferrer" style="color:#397bd1;text-decoration:none;font-weight:600">Terms of Service</a></div>
       <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
         ${
           currentUser
