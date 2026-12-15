@@ -1,5 +1,6 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type { Unsubscribe } from 'firebase/firestore';
+import { warmBackendHealth } from './apiBase';
 import { auth } from './firebase';
 import {
   getSavedLanguageSetting,
@@ -58,6 +59,7 @@ import {
   blockUser,
   cancelChatRequest,
   completePendingGoogleRedirect,
+  consumePendingGsiHashToken,
   createAnnouncement,
   createFriendInvitation,
   createGroupChat,
@@ -87,6 +89,7 @@ import {
   fetchRequests,
   getPersonalInviteId,
   getTimestampMs,
+  isFragileSignInBrowser,
   isUsernameTaken,
   markAllNotificationsRead,
   markNotificationRead,
@@ -123,6 +126,7 @@ import {
   toggleFollowUser,
   togglePostLike,
   touchMyPresence,
+  triggerGoogleOneTap,
   unblockUser,
   updateMeetupMeetUri,
   updateMyProfiles,
@@ -179,11 +183,17 @@ import {
   deleteServerVideoById,
   downloadVideoRouterZip,
   extractServerVideoId,
+  fetchServerVideoInfo,
   resolveVideoStreamUrl,
   uploadVideoChunked,
   validateAndProbeVideo,
   type ProbedVideoInfo,
 } from './videoUpload';
+import {
+  buildVideoRetryUrl,
+  classifyVideoError,
+  shouldPreserveVideoPlayback,
+} from './videoPlayerUtils';
 
 const CATEGORIES = [
   'Following Activity',
@@ -485,6 +495,8 @@ function applyLocalizedStaticChrome(): void {
   if (loginBtn) {
     loginBtn.innerHTML = `<span class="google-g">G</span>${escapeHtml(t('signInGoogle'))}`;
   }
+  const directLoginBtn = document.getElementById('login-direct-btn');
+  if (directLoginBtn) directLoginBtn.textContent = t('signInNoPopup');
   const skipBtn = document.getElementById('login-skip-btn');
   if (skipBtn) skipBtn.textContent = t('previewGuest');
 }
@@ -1301,9 +1313,48 @@ function syncTabHighlight(tab: TabName): void {
   });
 }
 
-async function handleGoogleLogin(): Promise<void> {
+function showBrowserSignInRecoveryModal(reason: string): void {
+  const currentUrl = typeof window !== 'undefined' ? window.location.href : 'https://bitacorn.cfd';
+  openModal(`
+    <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
+    <h2>Sign-In Help</h2>
+    <p>${escapeHtml(reason)}</p>
+    <p style="font-size:12px;color:#5c6a63;margin-top:8px">Try Direct Google Sign-In below (no popup window needed), or open the link in Chrome or Safari.</p>
+    <button class="btn primary" id="recovery-direct-signin" style="width:100%;margin-top:12px">${escapeHtml(t('signInNoPopup'))}</button>
+    <button class="btn" id="recovery-copy-url" style="width:100%;margin-top:9px">Copy link for Chrome</button>
+    <button class="google-btn" id="recovery-retry-signin" style="margin-top:10px"><span class="google-g">G</span>Try Sign in with Google again</button>
+  `);
+  document.getElementById('recovery-direct-signin')?.addEventListener('click', () => {
+    closeModal();
+    void handleGoogleLogin({ preferDirect: true });
+  });
+  document.getElementById('recovery-copy-url')?.addEventListener('click', () => {
+    void copyTextUniversal(currentUrl).then((copied) => {
+      toast(copied ? 'Link copied — paste in Chrome to sign in' : 'Copy https://bitacorn.cfd from the address bar');
+    });
+  });
+  document.getElementById('recovery-retry-signin')?.addEventListener('click', () => {
+    closeModal();
+    void handleGoogleLogin();
+  });
+}
+
+async function handleGoogleLogin(options?: { preferDirect?: boolean }): Promise<void> {
+  const usesDirectRedirect = Boolean(
+    options?.preferDirect ||
+      (typeof window !== 'undefined' && window.self === window.top && isFragileSignInBrowser())
+  );
+  const directBtn = document.getElementById('login-direct-btn') as HTMLButtonElement | null;
+  const mainBtn = document.getElementById('login-google-btn') as HTMLButtonElement | null;
+
+  if (usesDirectRedirect) {
+    if (directBtn) directBtn.disabled = true;
+    if (mainBtn) mainBtn.disabled = true;
+    toast('Connecting to Google Sign-In...');
+  }
+
   try {
-    const mode = await signInWithGoogle();
+    const mode = await signInWithGoogle(options);
     if (mode === 'redirect') return;
     loginScreenEl.classList.add('hidden');
     closeModal();
@@ -1313,19 +1364,34 @@ async function handleGoogleLogin(): Promise<void> {
       typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code?: unknown }).code)
         : '';
+    if (usesDirectRedirect && error instanceof Error && !code) {
+      showBrowserSignInRecoveryModal(error.message || 'Direct sign-in server is waking up. Please try again in a few seconds.');
+      return;
+    }
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      toast('Sign-in window closed');
+      if (isFragileSignInBrowser()) {
+        showBrowserSignInRecoveryModal(
+          'Your browser shield or app view blocked the popup window. Use Direct Google Sign-In below instead.'
+        );
+      } else {
+        toast('Sign-in window closed');
+      }
     } else if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
-      toast(t('popupBlockedHint'));
+      showBrowserSignInRecoveryModal(t('popupBlockedHint'));
     } else if (code === 'auth/network-request-failed') {
       toast('Network error — check connection and try again');
-    } else if (code === 'auth/web-storage-unsupported') {
-      toast('Enable cookies/site storage in browser settings to stay signed in');
+    } else if (code === 'auth/web-storage-unsupported' || code === 'auth/missing-initial-state') {
+      showBrowserSignInRecoveryModal(
+        'Your browser restricted redirect storage. Use Direct Google Sign-In below (no popup or cookie required).'
+      );
     } else if (code === 'auth/unauthorized-domain') {
       toast('This domain is not authorized for Google Sign-In');
     } else {
       toast(code ? `Google sign-in failed (${code})` : 'Google sign-in failed');
     }
+  } finally {
+    if (directBtn) directBtn.disabled = false;
+    if (mainBtn) mainBtn.disabled = false;
   }
 }
 
@@ -1335,10 +1401,15 @@ function requireSignedInModal(actionLabel = 'continue'): void {
     <h2>${escapeHtml(t('signInGoogle'))}</h2>
     <p>Sign in with your Google account to ${escapeHtml(actionLabel)}.</p>
     <button class="google-btn" id="modal-google-btn"><span class="google-g">G</span>${escapeHtml(t('signInGoogle'))}</button>
+    <button class="btn" id="modal-direct-google-btn" style="width:100%;margin-top:9px">${escapeHtml(t('signInNoPopup'))}</button>
     <small>Your private email is stored only in your owner-only profile.</small>
   `);
   document.getElementById('modal-google-btn')?.addEventListener('click', () => {
     void handleGoogleLogin();
+  });
+  document.getElementById('modal-direct-google-btn')?.addEventListener('click', () => {
+    closeModal();
+    void handleGoogleLogin({ preferDirect: true });
   });
 }
 
@@ -3036,10 +3107,15 @@ function renderPostCardHtml(post: PostRecord, highlightNew = false): string {
       ${post.text ? `<p style="margin:12px 0;font-size:14px;white-space:pre-wrap">${escapeHtml(post.text)}</p>` : ''}
       ${
         hasVideo && post.videoUrl
-          ? `<div class="video-post-frame">
-               <video class="video-post-player" controls playsinline preload="metadata" src="${escapeHtml(resolveVideoStreamUrl(post.videoUrl))}"></video>
+          ? (() => {
+              const resolvedStreamUrl = resolveVideoStreamUrl(post.videoUrl);
+              const serverVideoId = extractServerVideoId(post.videoUrl) ?? '';
+              return `<div class="video-post-frame" data-video-frame data-video-url="${escapeHtml(resolvedStreamUrl)}" data-video-id="${escapeHtml(serverVideoId)}">
+               <video class="video-post-player" controls playsinline webkit-playsinline x5-playsinline="true" x5-video-player-type="h5" preload="metadata" src="${escapeHtml(resolvedStreamUrl)}"></video>
+               <div class="video-status-banner" hidden></div>
              </div>
-             ${metaParts ? `<div class="video-meta-row"><span>${escapeHtml(metaParts)}</span></div>` : ''}`
+             ${metaParts ? `<div class="video-meta-row"><span>${escapeHtml(metaParts)}</span></div>` : ''}`;
+            })()
           : ''
       }
       ${
@@ -3075,7 +3151,15 @@ function getPostsListSignature(posts: PostRecord[], extraKey = ''): string {
 
 function hasActiveVideoPlayback(container: HTMLElement): boolean {
   const videos = container.querySelectorAll<HTMLVideoElement>('video');
-  return Array.from(videos).some((v) => !v.paused && !v.ended && v.readyState > 1);
+  return shouldPreserveVideoPlayback(
+    Array.from(videos).map((v) => ({
+      paused: v.paused,
+      ended: v.ended,
+      currentTime: v.currentTime,
+      readyState: v.readyState,
+      engaged: v.dataset.videoEngaged === '1',
+    }))
+  );
 }
 
 function openEditPostModal(post: PostRecord): void {
@@ -3303,6 +3387,110 @@ function bindPostCardActions(container: HTMLElement): void {
           });
         }
       );
+    });
+  });
+
+  container.querySelectorAll<HTMLElement>('[data-video-frame]').forEach((frame) => {
+    const videoEl = frame.querySelector<HTMLVideoElement>('video');
+    const bannerEl = frame.querySelector<HTMLElement>('.video-status-banner');
+    const baseUrl = frame.dataset.videoUrl || '';
+    const videoId = frame.dataset.videoId || '';
+    if (!videoEl || !bannerEl || !baseUrl) return;
+
+    let stallTimer: number | null = null;
+    let handlingError = false;
+
+    const clearStallTimer = () => {
+      if (stallTimer !== null) {
+        window.clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    };
+
+    const showBanner = (message: string, includeRetry: boolean) => {
+      bannerEl.hidden = false;
+      bannerEl.innerHTML = `
+        <span>${escapeHtml(message)}</span>
+        <span class="video-status-actions">
+          ${includeRetry ? '<button type="button" class="video-status-btn primary" data-video-retry>Retry</button>' : ''}
+          <a class="video-status-btn" href="${escapeHtml(baseUrl)}" target="_blank" rel="noopener noreferrer">Open Video</a>
+        </span>`;
+      bannerEl.querySelector<HTMLButtonElement>('[data-video-retry]')?.addEventListener('click', () => {
+        const nextAttempt = Number(videoEl.dataset.retryAttempt || '0') + 1;
+        videoEl.dataset.retryAttempt = String(nextAttempt);
+        videoEl.dataset.videoEngaged = '1';
+        bannerEl.hidden = false;
+        bannerEl.innerHTML = '<span>Waking video stream &amp; retrying...</span>';
+        void warmBackendHealth(true).then(() => {
+          videoEl.src = buildVideoRetryUrl(baseUrl, nextAttempt);
+          videoEl.load();
+          void videoEl.play().catch(() => undefined);
+        });
+      });
+    };
+
+    const hideBanner = () => {
+      clearStallTimer();
+      bannerEl.hidden = true;
+      bannerEl.innerHTML = '';
+    };
+
+    videoEl.addEventListener('play', () => {
+      videoEl.dataset.videoEngaged = '1';
+      void warmBackendHealth();
+    });
+    videoEl.addEventListener('seeking', () => {
+      videoEl.dataset.videoEngaged = '1';
+    });
+    videoEl.addEventListener('playing', hideBanner);
+    videoEl.addEventListener('canplay', () => {
+      if (!handlingError) hideBanner();
+    });
+    videoEl.addEventListener('ended', () => {
+      videoEl.dataset.videoEngaged = '0';
+      clearStallTimer();
+    });
+
+    const onSlowBuffer = () => {
+      clearStallTimer();
+      if (videoEl.paused || videoEl.ended) return;
+      stallTimer = window.setTimeout(() => {
+        if (!videoEl.paused && !videoEl.ended && videoEl.readyState < 3) {
+          void warmBackendHealth();
+          showBanner('Buffering or waking video server...', true);
+        }
+      }, 3500);
+    };
+    videoEl.addEventListener('waiting', onSlowBuffer);
+    videoEl.addEventListener('stalled', onSlowBuffer);
+
+    videoEl.addEventListener('error', () => {
+      if (handlingError) return;
+      handlingError = true;
+      clearStallTimer();
+      void (async () => {
+        try {
+          const mediaErrorCode = videoEl.error?.code;
+          const info = videoId ? await fetchServerVideoInfo(videoId) : undefined;
+          const attempt = Number(videoEl.dataset.retryAttempt || '0');
+          if (attempt === 0 && info?.exists !== false && info?.httpStatus !== 404) {
+            videoEl.dataset.retryAttempt = '1';
+            showBanner('Waking video server...', false);
+            await warmBackendHealth(true);
+            videoEl.src = buildVideoRetryUrl(baseUrl, 1);
+            videoEl.load();
+            return;
+          }
+          const diagnosis = classifyVideoError({
+            mediaErrorCode,
+            httpStatus: info?.httpStatus,
+            exists: info?.exists,
+          });
+          showBanner(diagnosis.message, diagnosis.canRetry);
+        } finally {
+          handlingError = false;
+        }
+      })();
     });
   });
 }
@@ -3706,6 +3894,7 @@ function renderTimelineListOnly(queryText = ''): void {
 }
 
 async function renderTimeline(queryText = '', skipFetch = false): Promise<void> {
+  void warmBackendHealth();
   if (currentUser && !skipFetch) {
     followerPostsCache = await fetchFollowerFeedPosts(currentUser.uid, followingList);
     rebuildMergedPosts();
@@ -5695,6 +5884,7 @@ async function renderAccount(
     return;
   }
 
+  void warmBackendHealth();
   const name = privateProfile?.name || 'Your name';
   const username = privateProfile?.username || 'username';
   const myPosts = currentUser ? postsList.filter((p) => p.authorUid === currentUser?.uid) : [];
@@ -6099,6 +6289,9 @@ document.getElementById('modal-close-btn')?.addEventListener('click', closeModal
 document.getElementById('login-google-btn')?.addEventListener('click', () => {
   void handleGoogleLogin();
 });
+document.getElementById('login-direct-btn')?.addEventListener('click', () => {
+  void handleGoogleLogin({ preferDirect: true });
+});
 document.getElementById('login-skip-btn')?.addEventListener('click', () => {
   skippedLoginOnce = true;
   loginScreenEl.classList.add('hidden');
@@ -6114,6 +6307,7 @@ onPwaStateChange(() => {
   }
 });
 applyLocalizedStaticChrome();
+void warmBackendHealth();
 renderTopbar();
 renderSearch();
 
@@ -6134,12 +6328,30 @@ window.addEventListener('gmp-quota-exceeded', () => {
 });
 initWorkspaceAuth();
 
+void consumePendingGsiHashToken()
+  .then((res) => {
+    if (res.signedIn) {
+      loginScreenEl.classList.add('hidden');
+      closeModal();
+      toast('Signed in with Google');
+    } else if (res.errorCode) {
+      showBrowserSignInRecoveryModal(`Google Sign-In did not finish (${res.errorCode}).`);
+    }
+  })
+  .catch(() => {
+    showBrowserSignInRecoveryModal('Could not complete Google Sign-In response. Please try again.');
+  });
+
 void completePendingGoogleRedirect().catch((err: unknown) => {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code)
       : '';
-  if (code) {
+  if (code === 'auth/missing-initial-state' || code === 'auth/web-storage-unsupported') {
+    showBrowserSignInRecoveryModal(
+      'Your browser cleared session storage during sign-in redirect. Tap Direct Google Sign-In below.'
+    );
+  } else if (code) {
     toast(`Google sign-in redirect failed (${code})`);
   }
 });
@@ -6215,6 +6427,11 @@ onAuthStateChanged(auth, async (user) => {
     applyLocalizedStaticChrome();
     if (!skippedLoginOnce) {
       loginScreenEl.classList.remove('hidden');
+      void triggerGoogleOneTap(() => {
+        loginScreenEl.classList.add('hidden');
+        closeModal();
+        toast('Signed in with Google');
+      });
     }
     renderTopbar();
     await renderCurrentView();

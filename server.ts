@@ -12,6 +12,11 @@ import {
   renderOAuthCallbackHtml,
   resolveAllowedOriginForRequest,
 } from './server/oauthHelpers.ts';
+import {
+  buildSignInReturnUrl,
+  createGoogleSignInStateStore,
+  verifyGoogleIdToken,
+} from './server/googleSignInAuth.ts';
 import { createOAuthStateService } from './server/gdriveOAuthFoundation.mjs';
 import {
   DRIVE_FILE_SCOPE,
@@ -59,7 +64,7 @@ import {
 } from './server/videoStore.ts';
 import { createZipBuffer } from './server/zipBuilder.ts';
 
-function loadFirebaseProjectId(): string | undefined {
+function loadFirebaseConfigJson(): { projectId?: string; oAuthClientId?: string } | null {
   const candidates = [
     path.resolve('firebase-applet-config.json'),
     typeof import.meta.dirname === 'string'
@@ -69,18 +74,19 @@ function loadFirebaseProjectId(): string | undefined {
   for (const configPath of candidates) {
     try {
       const raw = fs.readFileSync(configPath, 'utf8');
-      const parsed = JSON.parse(raw) as { projectId?: string };
-      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-        return parsed.projectId;
-      }
+      return JSON.parse(raw) as { projectId?: string; oAuthClientId?: string };
     } catch {
       // Try next candidate
     }
   }
-  return undefined;
+  return null;
 }
 
-const firebaseProjectId = loadFirebaseProjectId();
+const loadedFirebaseConfig = loadFirebaseConfigJson();
+const firebaseProjectId =
+  loadedFirebaseConfig?.projectId && loadedFirebaseConfig.projectId !== 'remixed-project-id'
+    ? loadedFirebaseConfig.projectId
+    : undefined;
 const adminApp = getApps().length
   ? getApp()
   : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
@@ -168,7 +174,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length');
+    res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length, Content-Type');
     res.setHeader('Vary', 'Origin');
   }
   if (req.method === 'OPTIONS') {
@@ -180,6 +186,41 @@ app.use((req, res, next) => {
 
 const GDRIVE_OAUTH_CTX_COOKIE = 'gdrive_oauth_ctx';
 const gdriveStateStore = createDurableOAuthStateStore();
+const googleSignInStateStore = createGoogleSignInStateStore();
+
+function resolveGoogleSignInClientId(): string {
+  const envClient = (process.env['GOOGLE_SIGNIN_CLIENT_ID'] || '').trim();
+  if (envClient) return envClient;
+  const firebaseOAuth = (loadedFirebaseConfig?.oAuthClientId || '').trim();
+  if (firebaseOAuth) return firebaseOAuth;
+  return getGoogleDriveCredentials().clientId;
+}
+
+function resolveGoogleSignInCallbackUri(req: Request): string {
+  const explicit = (process.env['GOOGLE_SIGNIN_REDIRECT_URI'] || '').trim();
+  if (explicit) return explicit;
+
+  const forwardedHostRaw = req.headers['x-forwarded-host'];
+  const forwardedHost = Array.isArray(forwardedHostRaw) ? forwardedHostRaw[0] : forwardedHostRaw;
+  const hostRaw = [forwardedHost, req.headers.host]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.split(',')[0].trim().toLowerCase())[0];
+
+  if (hostRaw) {
+    const isLocalHost = hostRaw.startsWith('localhost') || hostRaw.startsWith('127.0.0.1');
+    const forwardedProtoRaw = req.headers['x-forwarded-proto'];
+    const forwardedProto = Array.isArray(forwardedProtoRaw) ? forwardedProtoRaw[0] : forwardedProtoRaw;
+    const reqProtoHttps =
+      (forwardedProto && forwardedProto.split(',')[0].trim() === 'https') || req.secure;
+    const proto = isLocalHost ? (reqProtoHttps ? 'https' : 'http') : 'https';
+    try {
+      return new URL('/auth/callback', `${proto}://${hostRaw}`).toString();
+    } catch {
+      // Fall back below
+    }
+  }
+  return getRedirectUri('/auth/callback');
+}
 
 function getRegisteredHttpsRedirectUris(): string[] {
   const uris = new Set<string>();
@@ -273,6 +314,98 @@ app.get('/api/health', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, service: 'bitacorner-backend' });
 });
+
+app.post('/api/auth/signin/prepare', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const matchedOrigin = getMatchedOriginForReq(req);
+  if (!matchedOrigin) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const clientId = resolveGoogleSignInClientId();
+  if (!clientId) {
+    res.status(503).json({ error: 'Google Sign-In client ID is not configured.' });
+    return;
+  }
+
+  const body = (req.body || {}) as { returnOrigin?: unknown; loginHint?: unknown };
+  const requestedReturnOrigin =
+    typeof body.returnOrigin === 'string' && body.returnOrigin.trim()
+      ? body.returnOrigin.trim()
+      : matchedOrigin;
+  const validatedReturnOrigin = resolveAllowedOriginForRequest(
+    requestedReturnOrigin,
+    req.headers.host,
+    req.headers['x-forwarded-host']
+  );
+  if (!validatedReturnOrigin) {
+    res.status(400).json({ error: 'Invalid return origin for sign-in' });
+    return;
+  }
+
+  const redirectUri = resolveGoogleSignInCallbackUri(req);
+  const prepared = googleSignInStateStore.prepareSignIn({
+    clientId,
+    redirectUri,
+    returnOrigin: validatedReturnOrigin,
+    loginHint: typeof body.loginHint === 'string' ? body.loginHint : undefined,
+  });
+
+  res.json({
+    authorizationUrl: prepared.authorizationUrl,
+    expiresAtMs: prepared.expiresAtMs,
+  });
+});
+
+app.post(
+  ['/auth/callback', '/auth/callback/'],
+  express.urlencoded({ extended: false, limit: '64kb' }),
+  async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawState = typeof body['state'] === 'string' ? body['state'].trim() : '';
+    const rawError = typeof body['error'] === 'string' ? body['error'].trim() : '';
+    const rawToken =
+      typeof body['id_token'] === 'string'
+        ? body['id_token'].trim()
+        : typeof body['credential'] === 'string'
+        ? body['credential'].trim()
+        : '';
+
+    const pending = rawState ? googleSignInStateStore.consumeSignInState(rawState) : null;
+    if (!pending) {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-In Expired</title></head><body style="font-family:system-ui,sans-serif;padding:28px;text-align:center"><h2>Sign-in session expired</h2><p>Please return to Bitacorner and tap Sign in with Google again.</p><p><a href="${getExpectedOrigin()}">Return to Bitacorner</a></p></body></html>`
+        );
+      return;
+    }
+
+    if (rawError) {
+      res.redirect(303, buildSignInReturnUrl(pending.returnOrigin, { errorCode: rawError }));
+      return;
+    }
+
+    if (!rawToken) {
+      res.redirect(303, buildSignInReturnUrl(pending.returnOrigin, { errorCode: 'missing_token' }));
+      return;
+    }
+
+    try {
+      await verifyGoogleIdToken({
+        idToken: rawToken,
+        expectedClientId: pending.clientId,
+        expectedNonce: pending.nonce,
+      });
+      res.redirect(303, buildSignInReturnUrl(pending.returnOrigin, { idToken: rawToken }));
+    } catch {
+      res.redirect(303, buildSignInReturnUrl(pending.returnOrigin, { errorCode: 'invalid_token' }));
+    }
+  }
+);
 
 // 1. Deprecated / Disabled old OneDrive auth routes (returning 410 Gone / disabled setup)
 app.get('/api/auth/url', requireFirebaseUser, (_req, res) => {
@@ -957,11 +1090,35 @@ app.delete('/api/videos/:videoId', requireFirebaseUser, (req: AuthenticatedReque
   res.json({ ok: true });
 });
 
+app.get('/api/videos/:videoId/info', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const videoId = typeof req.params['videoId'] === 'string' ? req.params['videoId'] : '';
+  const meta = getVideoMetaById(videoId);
+  if (!meta || !meta.complete) {
+    res.status(404).json({ videoId, exists: false, error: 'Video not found' });
+    return;
+  }
+  try {
+    const filePath = dataPathForVideo(videoId);
+    const stat = await fs.promises.stat(filePath);
+    res.json({
+      videoId,
+      exists: stat.isFile() && stat.size > 0,
+      size: stat.size,
+      mimeType: meta.mimeType || 'video/mp4',
+      durationSec: meta.durationSec || 0,
+    });
+  } catch {
+    res.status(404).json({ videoId, exists: false, error: 'Video stream unavailable' });
+  }
+});
+
 app.get('/api/videos/:videoId/stream', async (req, res) => {
   const videoId = typeof req.params['videoId'] === 'string' ? req.params['videoId'] : '';
   const meta = getVideoMetaById(videoId);
   if (!meta || !meta.complete) {
-    res.status(404).json({ error: 'Video not found' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({ error: 'Video not found', code: 'VIDEO_NOT_FOUND' });
     return;
   }
 
@@ -972,7 +1129,8 @@ app.get('/api/videos/:videoId/stream', async (req, res) => {
     const stat = await fs.promises.stat(filePath);
     fileSize = stat.size;
   } catch {
-    res.status(404).json({ error: 'Video stream unavailable' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({ error: 'Video stream unavailable', code: 'VIDEO_NOT_FOUND' });
     return;
   }
 
@@ -982,6 +1140,7 @@ app.get('/api/videos/:videoId/stream', async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, max-age=3600');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('Vary', 'Origin, Range');
 
   const rangeHeader = req.headers.range;
   if (!rangeHeader) {

@@ -1,5 +1,7 @@
 import {
   getRedirectResult,
+  GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -24,7 +26,9 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import { apiUrl } from './apiBase';
 import { auth, db, googleProvider } from './firebase';
+import firebaseConfig from '../firebase-applet-config.json';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 import {
   AVATAR_DATA_URL_MAX,
@@ -303,7 +307,179 @@ export async function completePendingGoogleRedirect(): Promise<UserCredential | 
   }
 }
 
-export async function signInWithGoogle(): Promise<'popup' | 'redirect'> {
+export function isFragileSignInBrowser(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  const isShieldedOrInApp =
+    /(AIBrowser|AI[\s_-]?Browser|FBAN|FBAV|Instagram|Line\/|MicroMessenger|SamsungBrowser|OPR\/|Opera|UCBrowser|MiuiBrowser|HeyTapBrowser|VivoBrowser|DuckDuckGo|;\s*wv\))/i.test(
+      ua
+    );
+  const isIOSDevice = /iP(hone|ad|od)/i.test(ua);
+  return isStandalone || isShieldedOrInApp || isIOSDevice;
+}
+
+export async function consumePendingGsiHashToken(): Promise<{
+  signedIn: boolean;
+  errorCode?: string;
+}> {
+  if (typeof window === 'undefined') return { signedIn: false };
+  const rawHash = window.location.hash || '';
+  if (!rawHash || (!rawHash.includes('bc_gsi_token=') && !rawHash.includes('bc_auth_error='))) {
+    return { signedIn: false };
+  }
+
+  const params = new URLSearchParams(rawHash.startsWith('#') ? rawHash.slice(1) : rawHash);
+  const token = (params.get('bc_gsi_token') || '').trim();
+  const errorCode = (params.get('bc_auth_error') || '').trim();
+
+  try {
+    const cleanUrl = `${window.location.pathname}${window.location.search}`;
+    window.history.replaceState(null, '', cleanUrl || '/');
+  } catch {
+    // Ignore history restriction
+  }
+
+  if (token) {
+    const cred = GoogleAuthProvider.credential(token);
+    await signInWithCredential(auth, cred);
+    return { signedIn: true };
+  }
+  if (errorCode) {
+    return { signedIn: false, errorCode };
+  }
+  return { signedIn: false };
+}
+
+export async function startDirectGoogleRedirectSignIn(options?: {
+  loginHint?: string;
+}): Promise<void> {
+  if (typeof window === 'undefined') {
+    throw new Error('Direct sign-in requires a browser window');
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 45_000) : null;
+  try {
+    const res = await fetch(apiUrl('/api/auth/signin/prepare'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      signal: controller?.signal,
+      body: JSON.stringify({
+        returnOrigin: window.location.origin,
+        loginHint: options?.loginHint,
+      }),
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      throw new Error('Sign-in backend unavailable');
+    }
+    const data = (await res.json()) as { authorizationUrl?: string; error?: string };
+    if (!res.ok || !data.authorizationUrl) {
+      throw new Error(data.error || `Sign-in prepare failed (${res.status})`);
+    }
+    window.location.assign(data.authorizationUrl);
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+  }
+}
+
+let oneTapScriptPromise: Promise<boolean> | null = null;
+let oneTapInitialized = false;
+
+interface GoogleIdGlobal {
+  accounts?: {
+    id?: {
+      initialize: (cfg: {
+        client_id: string;
+        callback: (response: { credential?: string }) => void;
+        auto_select?: boolean;
+        cancel_on_tap_outside?: boolean;
+        use_fedcm_for_prompt?: boolean;
+      }) => void;
+      prompt: () => void;
+    };
+  };
+}
+
+function loadGoogleIdentityScript(): Promise<boolean> {
+  if (typeof document === 'undefined') return Promise.resolve(false);
+  const existing = (window as Window & { google?: GoogleIdGlobal }).google?.accounts?.id;
+  if (existing) return Promise.resolve(true);
+  if (oneTapScriptPromise) return oneTapScriptPromise;
+
+  oneTapScriptPromise = new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.head.appendChild(script);
+  });
+  return oneTapScriptPromise;
+}
+
+export async function triggerGoogleOneTap(
+  onSignedIn?: () => void
+): Promise<void> {
+  if (typeof window === 'undefined' || window.self !== window.top) return;
+  if (auth.currentUser) return;
+  const clientId = (
+    (firebaseConfig as { oAuthClientId?: string }).oAuthClientId || ''
+  ).trim();
+  if (!clientId) return;
+
+  const loaded = await loadGoogleIdentityScript();
+  if (!loaded || auth.currentUser) return;
+
+  const gsi = (window as Window & { google?: GoogleIdGlobal }).google?.accounts?.id;
+  if (!gsi) return;
+
+  try {
+    if (!oneTapInitialized) {
+      oneTapInitialized = true;
+      gsi.initialize({
+        client_id: clientId,
+        auto_select: false,
+        cancel_on_tap_outside: true,
+        use_fedcm_for_prompt: true,
+        callback: (response) => {
+          const idToken = response?.credential;
+          if (!idToken) return;
+          const cred = GoogleAuthProvider.credential(idToken);
+          void signInWithCredential(auth, cred)
+            .then(() => {
+              onSignedIn?.();
+            })
+            .catch(() => undefined);
+        },
+      });
+    }
+    gsi.prompt();
+  } catch {
+    // Ignore One Tap errors cleanly; standard popup sign-in remains active
+  }
+}
+
+export async function signInWithGoogle(options?: {
+  preferDirect?: boolean;
+}): Promise<'popup' | 'redirect'> {
+  const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+  if (isTopLevelWindow && (options?.preferDirect || isFragileSignInBrowser())) {
+    try {
+      await startDirectGoogleRedirectSignIn();
+      return 'redirect';
+    } catch (directErr) {
+      if (options?.preferDirect) {
+        throw directErr;
+      }
+      // Fall through to popup if backend warm-up/prepare failed
+    }
+  }
+
   try {
     await signInWithPopup(auth, googleProvider);
     return 'popup';
@@ -312,17 +488,26 @@ export async function signInWithGoogle(): Promise<'popup' | 'redirect'> {
       typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code?: unknown }).code)
         : '';
-    const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
     const isSameOriginAuth =
       typeof window !== 'undefined' &&
       auth.app.options.authDomain === window.location.hostname.toLowerCase();
+
     if (
       isTopLevelWindow &&
-      isSameOriginAuth &&
-      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/web-storage-unsupported' ||
+        code === 'auth/missing-initial-state')
     ) {
-      await signInWithRedirect(auth, googleProvider);
-      return 'redirect';
+      try {
+        await startDirectGoogleRedirectSignIn();
+        return 'redirect';
+      } catch {
+        if (isSameOriginAuth) {
+          await signInWithRedirect(auth, googleProvider);
+          return 'redirect';
+        }
+      }
     }
     throw error;
   }

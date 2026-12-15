@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import routerModuleRaw from '../server/bitacornerVideoRouter.mjs?raw';
+import { apiUrl, getApiBaseUrl } from './apiBase';
 import { auth } from './firebase';
 import {
   VIDEO_MAX_BYTES,
@@ -8,19 +9,10 @@ import {
   formatVideoDuration,
 } from './validation';
 
-const API_BASE = (
-  (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL ||
-  ''
-).replace(/\/+$/, '');
-
-function apiUrl(routePath: string): string {
-  return `${API_BASE}${routePath}`;
-}
-
 export function resolveVideoStreamUrl(storedUrl: string): string {
   const clean = storedUrl.trim();
   if (clean.startsWith('/api/videos/')) {
-    return `${API_BASE}${clean}`;
+    return `${getApiBaseUrl()}${clean}`;
   }
   return clean;
 }
@@ -267,6 +259,41 @@ export async function deleteServerVideoById(videoId: string): Promise<void> {
     credentials: 'include',
     headers,
   }).catch(() => undefined);
+}
+
+export async function fetchServerVideoInfo(videoId: string): Promise<{
+  httpStatus: number;
+  exists: boolean;
+  mimeType?: string;
+}> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 15_000)
+      : null;
+  try {
+    const res = await fetch(apiUrl(`/api/videos/${encodeURIComponent(videoId)}/info`), {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const data = (await res.json().catch(() => ({}))) as { exists?: boolean; mimeType?: string };
+      return {
+        httpStatus: res.status,
+        exists: Boolean(data.exists),
+        mimeType: data.mimeType,
+      };
+    }
+    return { httpStatus: res.status, exists: res.ok };
+  } catch {
+    return { httpStatus: 0, exists: false };
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
 }
 
 const CLIENT_CRC_TABLE = (() => {

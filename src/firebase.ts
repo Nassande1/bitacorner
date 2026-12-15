@@ -10,7 +10,7 @@ import {
   inMemoryPersistence,
   type Auth,
 } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, doc, getDocFromServer, type Firestore } from 'firebase/firestore';
 import { getRemoteConfig, isSupported, fetchAndActivate, getValue } from 'firebase/remote-config';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -43,7 +43,20 @@ function initCrossBrowserAuth(): Auth {
 const firestoreDatabaseId =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-bitacorneraistud-2af7e1dd-277a-4ca1-93ce-3f78380df54a';
-export const db = getFirestore(app, firestoreDatabaseId);
+
+function initResilientFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      { experimentalAutoDetectLongPolling: true },
+      firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firestoreDatabaseId);
+  }
+}
+
+export const db = initResilientFirestore();
 export const auth = initCrossBrowserAuth();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('email');
@@ -51,17 +64,15 @@ googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export async function testConnection(): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
+  } catch {
+    // Ignore transient offline or rules errors during connectivity probes
   }
 }
 
 if (typeof window !== 'undefined') {
-  void testConnection();
   void fetchBitacornerRemoteConfig();
 }
 

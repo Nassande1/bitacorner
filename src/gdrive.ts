@@ -1,3 +1,4 @@
+import { apiUrl, getApiBaseUrl } from './apiBase';
 import { auth } from './firebase';
 
 export interface AdminConsentedUserSummary {
@@ -79,12 +80,6 @@ export interface BackupSnapshotInput {
   }>;
 }
 
-const API_BASE = ((import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
-
-function apiUrl(routePath: string): string {
-  return `${API_BASE}${routePath}`;
-}
-
 async function getRequiredIdToken(): Promise<string> {
   const user = auth.currentUser;
   if (!user) {
@@ -160,9 +155,10 @@ export async function connectGoogleDrive(target: 'personal' | 'admin' = 'persona
     };
 
     let expectedApiOrigin = window.location.origin;
-    if (API_BASE) {
+    const configuredApiBase = getApiBaseUrl();
+    if (configuredApiBase) {
       try {
-        expectedApiOrigin = new URL(API_BASE, window.location.origin).origin;
+        expectedApiOrigin = new URL(configuredApiBase, window.location.origin).origin;
       } catch {
         // Keep current origin fallback
       }

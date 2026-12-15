@@ -1,0 +1,67 @@
+2026-12-15T09:54:26.620220656Z ==> Downloading cache...
+2026-12-15T09:54:26.623082848Z ==> Cloning from https://github.com/Nassande1/bitacorner
+2026-12-15T09:54:27.623118407Z ==> Checking out commit 998dc0268257d2452cd04aa1032ae5dee9eb94e2 in branch main
+2026-12-15T09:54:33.315968201Z ==> Downloaded and extracted 278 MiB cache in 6s.
+2026-12-15T09:54:37.308449051Z ==> Requesting Node.js version >=22.12.0
+2026-12-15T09:54:37.415193599Z ==> Using Node.js version 26.15.0 via /opt/render/project/src/package.json
+2026-12-15T09:54:37.41520707Z ==> Docs on specifying a Node.js version: https://render.com/docs/node-version
+2026-12-15T09:54:37.415323466Z ==> Installing Node.js version 26.15.0...
+2026-12-15T09:54:38.553716184Z ==> Using Bun version 1.4.5 (default)
+2026-12-15T09:54:38.553733734Z ==> Docs on specifying a Bun version: https://render.com/docs/bun-version
+2026-12-15T09:54:38.571251074Z ==> Running build command 'npm install --include=dev && npm run build'...
+2026-12-15T09:55:05.723611815Z 
+2026-12-15T09:55:05.72363304Z changed 660 packages, and audited 674 packages in 27s
+2026-12-15T09:55:05.723704229Z 
+2026-12-15T09:55:05.723762309Z 164 packages are looking for funding
+2026-12-15T09:55:05.723805202Z   run `npm fund` for details
+2026-12-15T09:55:05.728540624Z 
+2026-12-15T09:55:05.728549111Z 4 moderate severity vulnerabilities
+2026-12-15T09:55:05.728550521Z 
+2026-12-15T09:55:05.728552314Z To address all issues (including breaking changes), run:
+2026-12-15T09:55:05.728554157Z   npm audit fix --force
+2026-12-15T09:55:05.728555392Z 
+2026-12-15T09:55:05.728572498Z Run `npm audit` for details.
+2026-12-15T09:55:05.941290738Z 
+2026-12-15T09:55:05.941307771Z > bitacorner@1.0.0 build
+2026-12-15T09:55:05.941309521Z > vite build
+2026-12-15T09:55:05.941310954Z 
+2026-12-15T09:55:06.117482432Z vite v6.4.6 building for production...
+2026-12-15T09:55:06.213147059Z transforming...
+2026-12-15T09:55:07.484964446Z ✓ 43 modules transformed.
+2026-12-15T09:55:07.605916312Z rendering chunks...
+2026-12-15T09:55:07.844187274Z computing gzip size...
+2026-12-15T09:55:07.867345178Z dist/manifest.webmanifest                            0.52 kB
+2026-12-15T09:55:07.867358146Z dist/index.html                                     30.34 kB │ gzip:   8.17 kB
+2026-12-15T09:55:07.867435304Z dist/assets/workbox-window.prod.es5-BBnX5xw4.js      5.75 kB │ gzip:   2.36 kB
+2026-12-15T09:55:07.867462996Z dist/assets/index-BXM-odvT.js                    1,106.02 kB │ gzip: 279.27 kB
+2026-12-15T09:55:07.867631434Z 
+2026-12-15T09:55:07.867640807Z (!) Some chunks are larger than 500 kB after minification. Consider:
+2026-12-15T09:55:07.867643234Z - Using dynamic import() to code-split the application
+2026-12-15T09:55:07.867646049Z - Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+2026-12-15T09:55:07.867648315Z - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+2026-12-15T09:55:07.867928695Z ✓ built in 1.73s
+2026-12-15T09:55:09.506073381Z 
+2026-12-15T09:55:09.506088313Z PWA v2.0.0
+2026-12-15T09:55:09.506090448Z mode      generateSW
+2026-12-15T09:55:09.506092313Z precache  16 entries (1135.06 KiB)
+2026-12-15T09:55:09.506093805Z files generated
+2026-12-15T09:55:09.506095128Z   dist/sw.js
+2026-12-15T09:55:09.506096928Z   dist/workbox-835c8c05.js
+2026-12-15T09:55:10.201421921Z ==> Uploading build...
+2026-12-15T09:55:17.067104217Z ==> Uploaded in 4.1s. Compression took 2.8s
+2026-12-15T09:55:17.071613177Z ==> Build successful 🎉
+2026-12-15T09:55:19.23377415Z ==> Deploying...
+2026-12-15T09:55:19.439069714Z ==> Setting WEB_CONCURRENCY=1 by default, based on available CPUs in the instance
+2026-12-15T09:55:32.2664695Z ==> Running 'npm start'
+2026-12-15T09:55:33.58489377Z 
+2026-12-15T09:55:33.584922021Z > bitacorner@1.0.0 start
+2026-12-15T09:55:33.584927471Z > node server.ts
+2026-12-15T09:55:33.584930681Z 
+2026-12-15T09:55:36.669515574Z Server listening on http://0.0.0.0:10000
+2026-12-15T09:55:41.292175822Z ==> Your service is live 🎉
+2026-12-15T09:55:41.515281102Z ==> 
+2026-12-15T09:55:41.518869365Z ==> ///////////////////////////////////////////////////////////
+2026-12-15T09:55:41.523662456Z ==> 
+2026-12-15T09:55:41.525644602Z ==> Available at your primary URL https://bitacorner.onrender.com
+2026-12-15T09:55:41.528610875Z ==> 
+2026-12-15T09:55:41.53120676Z ==> ///////////////////////////////////////////////////////////
