@@ -16,27 +16,29 @@ test('resolveApiBaseUrl ignores malformed or JSON VITE_API_BASE_URL values', () 
   );
   assert.equal(
     resolveApiBaseUrl('{ "firebase_application_id": "123" }', 'bitacorn.cfd'),
-    'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io'
+    ''
+  );
+  assert.equal(
+    resolveApiBaseUrl('{ "firebase_application_id": "123" }', 'boss-betting-50105.web.app'),
+    'https://bitacorn.cfd'
   );
 });
 
-test('resolveApiBaseUrl defaults to live Hyperlift backend on Firebase Hosting static hosts', () => {
-  assert.equal(
-    resolveApiBaseUrl('', 'bitacorn.cfd'),
-    'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io'
-  );
-  assert.equal(
-    resolveApiBaseUrl('', 'www.bitacorn.cfd'),
-    'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io'
-  );
+test('resolveApiBaseUrl defaults to live custom backend on Firebase Hosting static hosts', () => {
   assert.equal(
     resolveApiBaseUrl('', 'boss-betting-50105.web.app'),
-    'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io'
+    'https://bitacorn.cfd'
+  );
+  assert.equal(
+    resolveApiBaseUrl('', 'boss-betting-50105.firebaseapp.com'),
+    'https://bitacorn.cfd'
   );
 });
 
-test('resolveApiBaseUrl uses same-origin on localhost and Hyperlift host itself', () => {
+test('resolveApiBaseUrl uses same-origin on localhost, bitacorn.cfd, and Hyperlift host itself', () => {
   assert.equal(resolveApiBaseUrl('', 'localhost'), '');
+  assert.equal(resolveApiBaseUrl('', 'bitacorn.cfd'), '');
+  assert.equal(resolveApiBaseUrl('', 'www.bitacorn.cfd'), '');
   assert.equal(resolveApiBaseUrl('', '185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io'), '');
   assert.equal(resolveApiBaseUrl('', 'bitacorner.onrender.com'), '');
 });

@@ -1,9 +1,8 @@
 /// <reference types="vite/client" />
 
-const DEFAULT_BACKEND_URL = 'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io';
+const DEFAULT_BACKEND_URL = 'https://bitacorn.cfd';
 
 const STATIC_FIREBASE_HOST_SUFFIXES = ['.web.app', '.firebaseapp.com'];
-const STATIC_CUSTOM_HOSTS = new Set(['bitacorn.cfd', 'www.bitacorn.cfd']);
 
 function parseValidHttpOrigin(raw?: string): string {
   const trimmed = (raw || '').trim();
@@ -27,10 +26,7 @@ export function resolveApiBaseUrl(
   if (validEnv) return validEnv;
 
   const host = (hostname || '').trim().toLowerCase();
-  if (
-    STATIC_CUSTOM_HOSTS.has(host) ||
-    STATIC_FIREBASE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
-  ) {
+  if (STATIC_FIREBASE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
     return DEFAULT_BACKEND_URL;
   }
   return '';

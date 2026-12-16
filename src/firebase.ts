@@ -14,14 +14,7 @@ import { getFirestore, initializeFirestore, doc, getDocFromServer, type Firestor
 import { getRemoteConfig, isSupported, fetchAndActivate, getValue } from 'firebase/remote-config';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const customHost =
-  typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
-const resolvedFirebaseConfig =
-  customHost === 'bitacorn.cfd' || customHost === 'www.bitacorn.cfd'
-    ? { ...firebaseConfig, authDomain: customHost }
-    : firebaseConfig;
-
-const app = getApps().length ? getApp() : initializeApp(resolvedFirebaseConfig);
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
 function initCrossBrowserAuth(): Auth {
   try {
