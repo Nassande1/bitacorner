@@ -1341,7 +1341,7 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
 });
 
 async function startServer() {
-  const port = Number(process.env['PORT'] || 3000);
+  const port = Number(process.env['APPLICATION_PORT'] || process.env['PORT'] || 3000);
   if (process.env['NODE_ENV'] !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

@@ -12,11 +12,11 @@ RUN npm run build
 
 # Ensure writable fallback directories exist for ephemeral containers (Hyperlift / Render Free)
 ENV NODE_ENV=production
-ENV PORT=3000
+ENV PORT=8080
 ENV VIDEO_STORAGE_DIR=/tmp/bitacorner-videos
 ENV GDRIVE_STORAGE_DIR=/tmp/bitacorner-gdrive-store
 RUN mkdir -p /tmp/bitacorner-videos /tmp/bitacorner-gdrive-store && chmod -R 777 /tmp/bitacorner-videos /tmp/bitacorner-gdrive-store
 
-EXPOSE 3000
+EXPOSE 8080
 
 CMD ["node", "server.ts"]
