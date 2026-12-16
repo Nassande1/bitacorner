@@ -6,7 +6,7 @@ import path from 'node:path';
 // TikTok web/creator maximum upload specifications
 export const VIDEO_MAX_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB
 export const VIDEO_MAX_DURATION_SEC = 60 * 60; // 60 minutes
-export const VIDEO_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB chunks (safe under proxy/JSON limits)
+export const VIDEO_CHUNK_SIZE = 768 * 1024; // 768 KB chunks (safe under 1 MB reverse-proxy limits)
 export const VIDEO_MAX_CHUNK_BYTES = 8 * 1024 * 1024;
 
 const INCOMPLETE_TTL_MS = 6 * 60 * 60 * 1000;

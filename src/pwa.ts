@@ -52,7 +52,17 @@ export function initPwaSupport(): void {
   window.addEventListener('offline', notifyListeners);
 
   try {
-    registerSW({ immediate: true });
+    if (import.meta.env.DEV) {
+      if ('serviceWorker' in window.navigator) {
+        void window.navigator.serviceWorker.getRegistrations().then((regs) => {
+          regs.forEach((reg) => {
+            void reg.unregister();
+          });
+        });
+      }
+    } else {
+      registerSW({ immediate: true });
+    }
   } catch {
     // Service worker registration skipped if blocked in embedded preview
   }

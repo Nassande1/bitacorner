@@ -73,6 +73,8 @@ export async function probeVideoDurationSec(file: File): Promise<number> {
   });
 }
 
+const MEMORY_SNAPSHOT_LIMIT_BYTES = 120 * 1024 * 1024;
+
 export async function validateAndProbeVideo(file: File): Promise<ProbedVideoInfo> {
   const looksLikeVideo =
     file.type.startsWith('video/') ||
@@ -90,7 +92,23 @@ export async function validateAndProbeVideo(file: File): Promise<ProbedVideoInfo
     );
   }
 
-  const durationSec = await probeVideoDurationSec(file);
+  const resolvedMime = file.type.startsWith('video/') ? file.type.split(';')[0] : 'video/mp4';
+
+  // Read mobile-sized videos into memory immediately while Android's content:// permission is fresh
+  let stableFile = file;
+  if (file.size <= MEMORY_SNAPSHOT_LIMIT_BYTES && typeof file.arrayBuffer === 'function') {
+    try {
+      const buf = await file.arrayBuffer();
+      stableFile = new File([buf], file.name, {
+        type: resolvedMime,
+        lastModified: file.lastModified || Date.now(),
+      });
+    } catch {
+      throw new Error('Could not read the selected video from your device. Please pick it again.');
+    }
+  }
+
+  const durationSec = await probeVideoDurationSec(stableFile);
   if (durationSec > VIDEO_MAX_DURATION_SEC) {
     throw new Error(
       `Video length (${formatVideoDuration(durationSec)}) exceeds the 60-minute maximum.`
@@ -98,8 +116,8 @@ export async function validateAndProbeVideo(file: File): Promise<ProbedVideoInfo
   }
 
   return {
-    file,
-    mimeType: file.type.startsWith('video/') ? file.type.split(';')[0] : 'video/mp4',
+    file: stableFile,
+    mimeType: resolvedMime,
     durationSec,
   };
 }
@@ -130,8 +148,13 @@ async function parseApiJsonResponse<T extends { error?: string }>(
     }
     return parsed;
   }
-  if (contentType.includes('text/html') && res.ok) {
-    throw new Error('Video upload server is unavailable on static hosting. Open the live app URL.');
+  if (contentType.includes('text/html')) {
+    if (res.status === 404) {
+      throw new Error('Video upload server endpoint was not found (HTTP 404). Make sure the backend server is running and up to date.');
+    }
+    if (res.ok) {
+      throw new Error('Video upload server is unavailable on static hosting. Open the live app URL.');
+    }
   }
   throw new Error(`${fallbackMessage} (HTTP ${res.status})`);
 }
@@ -176,7 +199,7 @@ export async function uploadVideoChunked(
   }
 
   const { uploadId, videoId } = initData;
-  const chunkSize = Math.max(512 * 1024, Math.min(8 * 1024 * 1024, initData.chunkSize || 4 * 1024 * 1024));
+  let activeChunkSize = Math.max(256 * 1024, Math.min(1024 * 1024, initData.chunkSize || 768 * 1024));
 
   try {
     let offset = 0;
@@ -184,26 +207,38 @@ export async function uploadVideoChunked(
       if (options.signal?.aborted) {
         throw new DOMException('Video upload cancelled', 'AbortError');
       }
-      const end = Math.min(info.file.size, offset + chunkSize);
-      const blobSlice = info.file.slice(offset, end);
 
       let attempt = 0;
       let chunkDone = false;
+      let uploadedEnd = offset;
       while (!chunkDone) {
         attempt += 1;
+        const end = Math.min(info.file.size, offset + activeChunkSize);
+        const blobSlice = info.file.slice(offset, end);
         try {
+          let chunkBuffer: ArrayBuffer;
+          try {
+            chunkBuffer = await blobSlice.arrayBuffer();
+          } catch (readErr) {
+            if (readErr instanceof DOMException && readErr.name === 'NotReadableError') {
+              throw new Error(
+                'Your device revoked read access to the video file. Please pick the video again and post immediately.'
+              );
+            }
+            throw readErr;
+          }
           const headers = await getBearerHeader(attempt > 1);
           const chunkRes = await fetch(
             apiUrl(`/api/videos/chunk/${encodeURIComponent(uploadId)}?offset=${offset}`),
             {
-              method: 'PUT',
+              method: 'POST',
               credentials: 'include',
               signal: options.signal,
               headers: {
                 ...headers,
                 'Content-Type': 'application/octet-stream',
               },
-              body: blobSlice,
+              body: chunkBuffer,
             }
           );
           if (!chunkRes.ok) {
@@ -214,15 +249,20 @@ export async function uploadVideoChunked(
             }
             throw new Error(errBody.error || `Chunk upload failed (${chunkRes.status})`);
           }
+          uploadedEnd = end;
           chunkDone = true;
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') throw err;
-          if (attempt >= 3) throw err;
+          if (err instanceof Error && err.message.includes('revoked read access')) throw err;
+          if (attempt >= 4) throw err;
+          if (activeChunkSize > 256 * 1024) {
+            activeChunkSize = Math.max(256 * 1024, Math.floor(activeChunkSize / 2));
+          }
           await new Promise((r) => window.setTimeout(r, 600 * attempt));
         }
       }
 
-      offset = end;
+      offset = uploadedEnd;
       options.onProgress?.({
         uploadedBytes: offset,
         totalBytes: info.file.size,

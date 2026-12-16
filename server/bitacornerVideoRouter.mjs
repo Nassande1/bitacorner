@@ -7,7 +7,7 @@ import express from 'express';
 export const VIDEO_LIMITS = {
   maxBytes: 4 * 1024 * 1024 * 1024, // 4 GB
   maxDurationSec: 60 * 60, // 60 minutes
-  chunkSize: 4 * 1024 * 1024, // 4 MB
+  chunkSize: 768 * 1024, // 768 KB
   maxChunkBytes: 8 * 1024 * 1024, // 8 MB
 };
 
@@ -549,41 +549,50 @@ export function createVideoUploadRouter(options = {}) {
     }
   });
 
+  const handleChunk = async (req, res) => {
+    const uploadId = typeof req.params.uploadId === 'string' ? req.params.uploadId : '';
+    const offsetRaw = typeof req.query.offset === 'string' ? Number(req.query.offset) : NaN;
+    if (!isValidVideoId(uploadId) || !Number.isSafeInteger(offsetRaw) || offsetRaw < 0) {
+      res.status(400).json({ error: 'Invalid uploadId or chunk offset' });
+      return;
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: 'Binary video chunk body required' });
+      return;
+    }
+
+    try {
+      const updated = await store.writeChunk({
+        uploadId,
+        ownerUid: req.firebaseUid,
+        offset: offsetRaw,
+        chunk: req.body,
+      });
+      res.json({
+        ok: true,
+        offset: offsetRaw,
+        written: req.body.length,
+        receivedBytes: updated.receivedBytes,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Chunk write failed';
+      const status = msg === 'Forbidden' ? 403 : msg === 'Upload session not found' ? 404 : 400;
+      res.status(status).json({ error: msg });
+    }
+  };
+
+  router.post(
+    '/chunk/:uploadId',
+    requireAuth,
+    express.raw({ type: () => true, limit: '8mb' }),
+    handleChunk
+  );
+
   router.put(
     '/chunk/:uploadId',
     requireAuth,
-    express.raw({ type: 'application/octet-stream', limit: '8mb' }),
-    async (req, res) => {
-      const uploadId = typeof req.params.uploadId === 'string' ? req.params.uploadId : '';
-      const offsetRaw = typeof req.query.offset === 'string' ? Number(req.query.offset) : NaN;
-      if (!isValidVideoId(uploadId) || !Number.isSafeInteger(offsetRaw) || offsetRaw < 0) {
-        res.status(400).json({ error: 'Invalid uploadId or chunk offset' });
-        return;
-      }
-      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-        res.status(400).json({ error: 'Binary video chunk body required' });
-        return;
-      }
-
-      try {
-        const updated = await store.writeChunk({
-          uploadId,
-          ownerUid: req.firebaseUid,
-          offset: offsetRaw,
-          chunk: req.body,
-        });
-        res.json({
-          ok: true,
-          offset: offsetRaw,
-          written: req.body.length,
-          receivedBytes: updated.receivedBytes,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Chunk write failed';
-        const status = msg === 'Forbidden' ? 403 : msg === 'Upload session not found' ? 404 : 400;
-        res.status(status).json({ error: msg });
-      }
-    }
+    express.raw({ type: () => true, limit: '8mb' }),
+    handleChunk
   );
 
   router.post('/complete/:uploadId', requireAuth, async (req, res) => {

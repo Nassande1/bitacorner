@@ -9,6 +9,17 @@ test('resolveApiBaseUrl respects explicit VITE_API_BASE_URL when configured', ()
   );
 });
 
+test('resolveApiBaseUrl ignores malformed or JSON VITE_API_BASE_URL values', () => {
+  assert.equal(
+    resolveApiBaseUrl('{ "firebase_application_id": "123" }', 'ais-dev-test.europe-west2.run.app'),
+    ''
+  );
+  assert.equal(
+    resolveApiBaseUrl('{ "firebase_application_id": "123" }', 'bitacorn.cfd'),
+    'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io'
+  );
+});
+
 test('resolveApiBaseUrl defaults to live Hyperlift backend on Firebase Hosting static hosts', () => {
   assert.equal(
     resolveApiBaseUrl('', 'bitacorn.cfd'),

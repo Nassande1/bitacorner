@@ -3978,13 +3978,13 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
     }
   };
 
-  const clearSelectedVideo = () => {
+  const clearSelectedVideo = (resetInput = true) => {
     selectedVideo = null;
     if (selectedPreviewUrl) {
       URL.revokeObjectURL(selectedPreviewUrl);
       selectedPreviewUrl = null;
     }
-    if (videoInputEl) videoInputEl.value = '';
+    if (resetInput && videoInputEl) videoInputEl.value = '';
     if (videoSelectedEl) {
       videoSelectedEl.style.display = 'none';
       videoSelectedEl.innerHTML = '';
@@ -4030,9 +4030,9 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
     try {
       const probed = await validateAndProbeVideo(file);
       clearSelectedPhoto();
-      clearSelectedVideo();
+      clearSelectedVideo(false);
       selectedVideo = probed;
-      selectedPreviewUrl = URL.createObjectURL(file);
+      selectedPreviewUrl = URL.createObjectURL(probed.file);
       const durText = probed.durationSec > 0 ? ` · ${formatVideoDuration(probed.durationSec)}` : '';
       if (videoSelectedEl) {
         videoSelectedEl.style.display = 'block';
@@ -4047,10 +4047,10 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
           <div class="video-post-frame" style="margin-top:6px">
             <video class="video-post-player" style="max-height:240px" controls muted playsinline preload="metadata" src="${escapeHtml(selectedPreviewUrl)}"></video>
           </div>`;
-        document.getElementById('post-video-remove-btn')?.addEventListener('click', clearSelectedVideo);
+        document.getElementById('post-video-remove-btn')?.addEventListener('click', () => clearSelectedVideo(true));
       }
     } catch (err) {
-      clearSelectedVideo();
+      clearSelectedVideo(true);
       toast(err instanceof Error ? err.message : t('videoTooLargeOrLong'));
     }
   });

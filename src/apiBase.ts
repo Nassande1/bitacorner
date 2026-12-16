@@ -5,12 +5,26 @@ const DEFAULT_BACKEND_URL = 'https://185194f4091dca23f423541f1cbd1d4f.ingress-vo
 const STATIC_FIREBASE_HOST_SUFFIXES = ['.web.app', '.firebaseapp.com'];
 const STATIC_CUSTOM_HOSTS = new Set(['bitacorn.cfd', 'www.bitacorn.cfd']);
 
+function parseValidHttpOrigin(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+      return parsed.origin;
+    }
+  } catch {
+    // Ignore malformed URL values (e.g. accidental JSON pasted into env var)
+  }
+  return '';
+}
+
 export function resolveApiBaseUrl(
   envBase?: string,
   hostname?: string
 ): string {
-  const cleanEnv = (envBase || '').trim().replace(/\/+$/, '');
-  if (cleanEnv) return cleanEnv;
+  const validEnv = parseValidHttpOrigin(envBase);
+  if (validEnv) return validEnv;
 
   const host = (hostname || '').trim().toLowerCase();
   if (
