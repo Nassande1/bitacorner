@@ -1,0 +1,20 @@
+# Exclude secrets, local data, and build artifacts from the image build context.
+.git
+.github
+node_modules
+dist
+dev-dist
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*service-account*.json
+*serviceAccount*.json
+*credentials*.json
+*firebase-adminsdk*.json
+coverage
+*.log
+.DS_Store
