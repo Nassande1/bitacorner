@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-const DEFAULT_RENDER_BACKEND_URL = 'https://bitacorner.onrender.com';
+const DEFAULT_BACKEND_URL = 'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io';
 
 const STATIC_FIREBASE_HOST_SUFFIXES = ['.web.app', '.firebaseapp.com'];
 const STATIC_CUSTOM_HOSTS = new Set(['bitacorn.cfd', 'www.bitacorn.cfd']);
@@ -17,7 +17,7 @@ export function resolveApiBaseUrl(
     STATIC_CUSTOM_HOSTS.has(host) ||
     STATIC_FIREBASE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
   ) {
-    return DEFAULT_RENDER_BACKEND_URL;
+    return DEFAULT_BACKEND_URL;
   }
   return '';
 }

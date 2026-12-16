@@ -19,6 +19,7 @@ const FIREBASE_CERTS_URL =
 const DEFAULT_ORIGINS = [
   'https://bitacorn.cfd',
   'https://www.bitacorn.cfd',
+  'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io',
   'https://bitacorner-f09a3-webapp.web.app',
   'https://bitacorner-f09a3--preview-xxbe2skj.web.app',
 ];
