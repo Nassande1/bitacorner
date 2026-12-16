@@ -53,18 +53,47 @@ export interface VideoMetadata {
   createdAtMs: number;
 }
 
-const VIDEO_STORAGE_ROOT = path.resolve(
-  process.env['VIDEO_STORAGE_DIR'] || path.join(os.tmpdir(), 'bitacorner-videos')
-);
+const DEFAULT_VIDEO_STORAGE_ROOT = path.resolve(path.join(os.tmpdir(), 'bitacorner-videos'));
 
-function ensureStorageRoot(): void {
-  fs.mkdirSync(VIDEO_STORAGE_ROOT, { recursive: true });
+export function resolveWritableVideoStorageDir(
+  preferredRaw?: string,
+  fallbackDir = DEFAULT_VIDEO_STORAGE_ROOT
+): string {
+  const fallback = path.resolve(fallbackDir);
+  const candidateRaw = (preferredRaw || '').trim();
+  if (candidateRaw) {
+    const candidate = path.resolve(candidateRaw);
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+      fs.accessSync(candidate, fs.constants.R_OK | fs.constants.W_OK);
+      return candidate;
+    } catch {
+      console.warn(
+        `[videoStore] VIDEO_STORAGE_DIR (${candidate}) is not writable; falling back to ${fallback}`
+      );
+    }
+  }
+  fs.mkdirSync(fallback, { recursive: true });
+  return fallback;
+}
+
+let activeStorageRoot = resolveWritableVideoStorageDir(process.env['VIDEO_STORAGE_DIR']);
+
+function ensureStorageRoot(): string {
+  try {
+    fs.mkdirSync(activeStorageRoot, { recursive: true });
+    fs.accessSync(activeStorageRoot, fs.constants.R_OK | fs.constants.W_OK);
+    return activeStorageRoot;
+  } catch {
+    activeStorageRoot = resolveWritableVideoStorageDir(undefined, DEFAULT_VIDEO_STORAGE_ROOT);
+    return activeStorageRoot;
+  }
 }
 
 function safeResolveVideoPath(fileName: string): string {
-  ensureStorageRoot();
-  const resolved = path.resolve(VIDEO_STORAGE_ROOT, fileName);
-  if (!resolved.startsWith(`${VIDEO_STORAGE_ROOT}${path.sep}`)) {
+  const root = ensureStorageRoot();
+  const resolved = path.resolve(root, fileName);
+  if (!resolved.startsWith(`${root}${path.sep}`)) {
     throw new Error('Invalid storage path');
   }
   return resolved;
@@ -123,9 +152,9 @@ function writeMetaSync(meta: VideoMetadata): void {
 
 function checkAvailableDiskSpace(neededBytes: number): void {
   try {
-    ensureStorageRoot();
+    const root = ensureStorageRoot();
     if (typeof fs.statfsSync === 'function') {
-      const stats = fs.statfsSync(VIDEO_STORAGE_ROOT);
+      const stats = fs.statfsSync(root);
       const freeBytes = Number(stats.bavail) * Number(stats.bsize);
       const safetyBuffer = 128 * 1024 * 1024;
       if (freeBytes < neededBytes + safetyBuffer) {
@@ -142,9 +171,9 @@ function checkAvailableDiskSpace(neededBytes: number): void {
 
 export function cleanupExpiredIncompleteUploads(): void {
   try {
-    ensureStorageRoot();
+    const root = ensureStorageRoot();
     const now = Date.now();
-    for (const entry of fs.readdirSync(VIDEO_STORAGE_ROOT)) {
+    for (const entry of fs.readdirSync(root)) {
       if (!entry.endsWith('.meta.json')) continue;
       const videoId = entry.slice(0, -'.meta.json'.length);
       if (!isValidVideoId(videoId)) continue;

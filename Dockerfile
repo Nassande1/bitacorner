@@ -1,15 +1,22 @@
-# Prepared for Nassande1/bitacorner main at 8fa2e2d; not deployed.
-FROM node:24-bookworm-slim AS build
-WORKDIR /app
-COPY package*.json ./
-# The repository lockfile does not match package.json; resolve dependencies at build time.
-RUN npm install --no-audit --no-fund
-COPY . .
-RUN npm run build && npm prune --omit=dev
+FROM node:22-slim
 
-FROM node:24-bookworm-slim AS runtime
-ENV NODE_ENV=production
 WORKDIR /app
-COPY --from=build --chown=node:node /app/ /app/
-USER node
-CMD ["node", "--import", "tsx", "server.ts"]
+
+# Install all dependencies (vite is needed to build the frontend bundle)
+COPY package.json ./
+RUN npm install --no-audit --no-fund
+
+# Copy project source and build the production frontend into /app/dist
+COPY . .
+RUN npm run build
+
+# Ensure writable fallback directories exist for ephemeral containers (Hyperlift / Render Free)
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV VIDEO_STORAGE_DIR=/tmp/bitacorner-videos
+ENV GDRIVE_STORAGE_DIR=/tmp/bitacorner-gdrive-store
+RUN mkdir -p /tmp/bitacorner-videos /tmp/bitacorner-gdrive-store && chmod -R 777 /tmp/bitacorner-videos /tmp/bitacorner-gdrive-store
+
+EXPOSE 3000
+
+CMD ["node", "server.ts"]

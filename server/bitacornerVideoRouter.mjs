@@ -151,10 +151,32 @@ function resolveAllowedVideoMime(mimeRaw, fileNameRaw) {
 }
 
 function createStore(storageDir) {
-  const root = path.resolve(storageDir);
+  const fallbackRoot = path.resolve(path.join(os.tmpdir(), 'bitacorner-videos'));
+  let root = fallbackRoot;
+  if (typeof storageDir === 'string' && storageDir.trim()) {
+    const candidate = path.resolve(storageDir.trim());
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+      fs.accessSync(candidate, fs.constants.R_OK | fs.constants.W_OK);
+      root = candidate;
+    } catch {
+      console.warn(
+        `[bitacornerVideoRouter] VIDEO_STORAGE_DIR (${candidate}) is not writable; falling back to ${fallbackRoot}`
+      );
+      fs.mkdirSync(fallbackRoot, { recursive: true });
+    }
+  } else {
+    fs.mkdirSync(fallbackRoot, { recursive: true });
+  }
 
   function ensureRoot() {
-    fs.mkdirSync(root, { recursive: true });
+    try {
+      fs.mkdirSync(root, { recursive: true });
+      fs.accessSync(root, fs.constants.R_OK | fs.constants.W_OK);
+    } catch {
+      root = fallbackRoot;
+      fs.mkdirSync(root, { recursive: true });
+    }
   }
 
   function safePath(fileName) {

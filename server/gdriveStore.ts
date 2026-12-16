@@ -179,8 +179,19 @@ export function getGoogleDriveCredentials(): {
 }
 
 function getStorageRoot(): string {
+  const fallback = path.join(os.tmpdir(), 'bitacorner-gdrive-store');
   const custom = (process.env['GDRIVE_STORAGE_DIR'] || '').trim();
-  return custom || path.join(os.tmpdir(), 'bitacorner-gdrive-store');
+  if (custom) {
+    const resolved = path.resolve(custom);
+    try {
+      fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+      fs.accessSync(resolved, fs.constants.R_OK | fs.constants.W_OK);
+      return resolved;
+    } catch {
+      // Fall back to writable temp directory
+    }
+  }
+  return fallback;
 }
 
 function getSubdir(name: 'oauth_states' | 'tokens_personal' | 'tokens_admin' | 'consent'): string {
