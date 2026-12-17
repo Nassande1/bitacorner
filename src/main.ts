@@ -2596,7 +2596,7 @@ function openPersonModal(uid: string): void {
     <h2>${escapeHtml(p.name)} ${p.verified ? '<span class="verified">✓</span>' : ''}</h2>
     <div class="handle">@${escapeHtml(p.username)}${p.category ? ` · ${escapeHtml(p.category)}` : ''}</div>
     <div style="margin-top:8px">${renderPresenceHtml(p)}</div>
-    <div style="margin-top:6px;font-size:12px;color:#5c6a63">★ <b>${escapeHtml(rating.avg)}</b> (${rating.count} ${rating.count === 1 ? 'rating' : 'ratings'})</div>
+    <div style="margin-top:6px;font-size:12px;color:var(--muted)">★ <b>${escapeHtml(rating.avg)}</b> (${rating.count} ${rating.count === 1 ? 'rating' : 'ratings'})</div>
     <p>${escapeHtml(p.bio || 'No bio added yet.')}</p>
     <p><b>${escapeHtml(p.priceLabel || 'Free')}</b> · ${escapeHtml(p.tier)} member</p>
     ${
@@ -2608,19 +2608,19 @@ function openPersonModal(uid: string): void {
            </div>`
         : blocked
         ? `
-          <p style="color:#b43232;font-size:12px;margin:12px 0">You blocked this user. Unblock them to interact.</p>
-          <button class="btn" id="modal-toggle-block" style="color:#b43232;border-color:#e8c7c7">Unblock</button>
+          <p style="color:var(--danger);font-size:12px;margin:12px 0">You blocked this user. Unblock them to interact.</p>
+          <button class="btn btn-danger-outline" id="modal-toggle-block">Unblock</button>
         `
         : `
           ${
             currentUser
-              ? `<div style="margin:10px 0 12px;font-size:12px;color:#66736c">
+              ? `<div class="person-modal-stars">
                   Rate @${escapeHtml(p.username)}:
                   <span style="display:inline-flex;gap:4px;margin-left:4px">
                     ${[1, 2, 3, 4, 5]
                       .map(
                         (star) =>
-                          `<button type="button" data-rate-star="${star}" style="border:0;background:none;font-size:18px;cursor:pointer;padding:0 2px;color:${star <= rating.myScore ? '#f59e0b' : '#cbd3ce'}" aria-label="Rate ${star} stars">★</button>`
+                          `<button type="button" data-rate-star="${star}" style="border:0;background:none;font-size:18px;cursor:pointer;padding:0 2px;color:${star <= rating.myScore ? '#f59e0b' : 'var(--line)'}" aria-label="Rate ${star} stars">★</button>`
                       )
                       .join('')}
                   </span>
@@ -2629,11 +2629,11 @@ function openPersonModal(uid: string): void {
           }
           ${
             pendingOutgoing
-              ? `<div style="background:#fff7e0;color:#8a5a00;border-radius:10px;padding:8px 10px;font-size:12px;margin-bottom:10px">Chat request pending</div>`
+              ? `<div class="person-modal-banner pending">Chat request pending</div>`
               : pendingIncoming
-              ? `<div style="background:#e8f8f2;color:#087c58;border-radius:10px;padding:8px 10px;font-size:12px;margin-bottom:10px">@${escapeHtml(p.username)} sent you a chat request</div>`
+              ? `<div class="person-modal-banner incoming">@${escapeHtml(p.username)} sent you a chat request</div>`
               : `<div style="margin-top:8px">
-                   <input id="modal-req-msg" maxlength="${REQUEST_MESSAGE_MAX}" placeholder="Write an intro message..." style="width:100%;padding:10px 12px;border:1px solid #e2e7e4;border-radius:10px;font:inherit;margin-bottom:10px">
+                   <input id="modal-req-msg" maxlength="${REQUEST_MESSAGE_MAX}" placeholder="Write an intro message..." style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font:inherit;background:var(--surface-soft);color:var(--ink);margin-bottom:10px">
                  </div>`
           }
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
@@ -2641,20 +2641,20 @@ function openPersonModal(uid: string): void {
               pendingIncoming
                 ? `<button class="btn primary" id="modal-accept-req">Accept Request</button>`
                 : pendingOutgoing
-                ? `<button class="btn" id="modal-cancel-req" style="color:#b43232;border-color:#e8c7c7">Cancel Request</button>`
+                ? `<button class="btn btn-danger-outline" id="modal-cancel-req">Cancel Request</button>`
                 : `<button class="btn primary" id="modal-send-req">Send Chat Request</button>`
             }
             <button class="btn" id="modal-direct-chat">Message</button>
             <button class="btn" id="modal-toggle-follow">${active ? 'Following' : 'Follow'}</button>
             <button class="btn" id="modal-share-profile">Share Profile</button>
-            <button class="btn" id="modal-toggle-block" style="color:#b43232;border-color:#e8c7c7">Block</button>
+            <button class="btn btn-danger-outline" id="modal-toggle-block">Block</button>
           </div>
           ${
             currentUser
-              ? `<div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid #edf0ee">
-                   <button type="button" class="btn" id="modal-ws-contact" style="font-size:11px;padding:7px 10px">+ Google Contact</button>
-                   <button type="button" class="btn" id="modal-ws-calendar" style="font-size:11px;padding:7px 10px">Calendar Meetup</button>
-                   <button type="button" class="btn" id="modal-ws-task" style="font-size:11px;padding:7px 10px">Follow-up Task</button>
+              ? `<div class="person-modal-ws">
+                   <button type="button" class="btn btn-compact" id="modal-ws-contact">+ Google Contact</button>
+                   <button type="button" class="btn btn-compact" id="modal-ws-calendar">Calendar Meetup</button>
+                   <button type="button" class="btn btn-compact" id="modal-ws-task">Follow-up Task</button>
                  </div>`
               : ''
           }
@@ -5983,54 +5983,56 @@ async function renderAccount(
         <button id="acc-tab-profile">${escapeHtml(t('profileTab'))}</button>
         <button class="selected" id="acc-tab-settings">${escapeHtml(t('settingsTab'))}</button>
       </div>
-      <section class="settings-group">
-        <h4>PREMIUM USER DETAILS</h4>
-        <div class="account-row" data-premium="1"><span class="linkval">Chat Fee</span><span><b>Edit</b> <span class="arrow">›</span></span></div>
-        <div class="account-row no-border" data-premium="1"><span class="linkval">Blue Verification Mark</span><span><b>Edit</b> <span class="arrow">›</span></span></div>
-      </section>
-      <section class="settings-group">
-        <h4>BASIC USER DETAILS</h4>
-        <div class="account-row" id="row-edit-photo"><span class="linkval">${escapeHtml(t('profilePhoto'))}</span><span><b>${escapeHtml(getMemberPhotoUrl(currentUser?.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</b> <span class="arrow">›</span></span></div>
-        <div class="account-row" id="row-edit-category"><span class="linkval">${escapeHtml(t('primaryCategory'))}</span><span><b>${escapeHtml(category)}</b> <span class="arrow">›</span></span></div>
-        <div class="account-row" id="row-edit-name"><span class="label">Legal / Professional name</span><span class="value">${escapeHtml(name)}</span><span class="arrow">›</span></div>
-        <div class="account-row" id="row-edit-username"><span class="label">Username</span><span class="value">@${escapeHtml(username)}</span><span class="arrow">›</span></div>
-        <div class="account-row"><span class="label">Email</span><span class="value">${escapeHtml(email)}</span></div>
-        <div class="account-row" id="row-edit-bio"><span class="label">Bio</span><span class="value">${privateProfile?.bio ? 'Edit' : 'Add bio'}</span><span class="arrow">›</span></div>
-        <div class="account-row" id="row-toggle-avail"><span class="label">${escapeHtml(t('availableToTalk'))}</span><input class="availability" type="checkbox" ${available ? 'checked' : ''} aria-label="Available to talk"></div>
-        <div class="account-row no-border" id="row-toggle-public"><span class="label">Show profile in Search</span><input class="availability" type="checkbox" ${isPublic ? 'checked' : ''} aria-label="Show profile in Search"></div>
-      </section>
-      <section class="settings-group">
-        <h4>NOTIFICATIONS & ALERTS</h4>
-        <div class="account-row" id="row-notif-ann"><span class="label">${escapeHtml(t('notifAnnouncements'))}</span><input class="availability" type="checkbox" ${notifSettings?.announcements !== false ? 'checked' : ''} aria-label="Announcements"></div>
-        <div class="account-row" id="row-notif-pm"><span class="label">${escapeHtml(t('notifPrivate'))}</span><input class="availability" type="checkbox" ${notifSettings?.privateMessages !== false ? 'checked' : ''} aria-label="Private messages"></div>
-        <div class="account-row" id="row-notif-grp"><span class="label">${escapeHtml(t('notifGroup'))}</span><input class="availability" type="checkbox" ${notifSettings?.groupAlerts !== false ? 'checked' : ''} aria-label="Group alerts"></div>
-        <div class="account-row ${browserPerm === 'granted' ? '' : 'no-border'}" id="row-notif-browser"><span class="label">Background phone push</span><span class="value" id="row-notif-browser-status">${escapeHtml(browserPerm === 'granted' ? 'Checking push...' : browserPerm)}</span><span class="arrow">›</span></div>
-        ${
-          browserPerm === 'granted' && currentUser
-            ? `<div class="account-row no-border" id="row-notif-test"><span class="linkval">Send test push alert</span><span><b>Test</b> <span class="arrow">›</span></span></div>`
-            : ''
-        }
-      </section>
-      <section class="settings-group">
-        <h4>STORAGE & LANGUAGE</h4>
-        ${
-          !getPwaInstallState().isInstalled
-            ? `<div class="account-row" id="row-pwa-install"><span class="linkval">Install Bitacorner App</span><span><b>Install</b> <span class="arrow">›</span></span></div>`
-            : ''
-        }
-        <div class="account-row" id="row-workspace"><span class="linkval">${escapeHtml(t('workspaceLabel'))}</span><span><b>Open</b> <span class="arrow">›</span></span></div>
-        <div class="account-row" id="row-maps"><span class="linkval">${escapeHtml(t('mapsLabel'))}</span><span><b>Open</b> <span class="arrow">›</span></span></div>
-        <div class="account-row" id="row-gdrive"><span class="label">${escapeHtml(t('gdriveLabel'))}</span><span class="value" id="row-gdrive-status">${currentUser ? 'Checking...' : 'Sign in'}</span><span class="arrow">›</span></div>
-        <div class="account-row" id="row-download-video-zip"><span class="linkval">${escapeHtml(t('downloadServerZip'))}</span><span><b>${escapeHtml(t('downloadBtn'))}</b> <span class="arrow">›</span></span></div>
-        <div class="account-row no-border" id="row-language"><span class="label">${escapeHtml(t('languageLabel'))}</span><span class="value">${escapeHtml(LANGUAGE_LABELS[langPref])}</span><span class="arrow">›</span></div>
-      </section>
-      <section class="settings-group">
-        <h4>CONNECTIONS</h4>
-        <div class="account-row" id="row-invite-friends"><span class="linkval">${escapeHtml(t('inviteFriends'))}</span><span><b>${escapeHtml(t('shareLink'))}</b> <span class="arrow">›</span></span></div>
-        <div class="account-row no-border" id="row-blocked"><span class="label">${escapeHtml(t('blockedAccounts'))}</span><span class="value">${blocksList.length}</span><span class="arrow">›</span></div>
-      </section>
-      <div style="text-align:center;color:#8b958f;font-size:12px;margin:22px 0 8px">Bitacorner · ${currentUser ? 'Connected' : 'Guest mode'}</div>
-      <div style="text-align:center;font-size:12px;margin:0 0 14px"><a href="/privacy.html" target="_blank" rel="noopener noreferrer" style="color:#397bd1;text-decoration:none;font-weight:600">Privacy Policy</a> · <a href="/terms.html" target="_blank" rel="noopener noreferrer" style="color:#397bd1;text-decoration:none;font-weight:600">Terms of Service</a></div>
+      <div class="settings-grid">
+        <section class="settings-group">
+          <h4>PREMIUM USER DETAILS</h4>
+          <div class="account-row" data-premium="1"><span class="linkval">Chat Fee</span><span><b>Edit</b> <span class="arrow">›</span></span></div>
+          <div class="account-row no-border" data-premium="1"><span class="linkval">Blue Verification Mark</span><span><b>Edit</b> <span class="arrow">›</span></span></div>
+        </section>
+        <section class="settings-group">
+          <h4>BASIC USER DETAILS</h4>
+          <div class="account-row" id="row-edit-photo"><span class="linkval">${escapeHtml(t('profilePhoto'))}</span><span><b>${escapeHtml(getMemberPhotoUrl(currentUser?.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</b> <span class="arrow">›</span></span></div>
+          <div class="account-row" id="row-edit-category"><span class="linkval">${escapeHtml(t('primaryCategory'))}</span><span><b>${escapeHtml(category)}</b> <span class="arrow">›</span></span></div>
+          <div class="account-row" id="row-edit-name"><span class="label">Legal / Professional name</span><span class="value">${escapeHtml(name)}</span><span class="arrow">›</span></div>
+          <div class="account-row" id="row-edit-username"><span class="label">Username</span><span class="value">@${escapeHtml(username)}</span><span class="arrow">›</span></div>
+          <div class="account-row"><span class="label">Email</span><span class="value">${escapeHtml(email)}</span></div>
+          <div class="account-row" id="row-edit-bio"><span class="label">Bio</span><span class="value">${privateProfile?.bio ? 'Edit' : 'Add bio'}</span><span class="arrow">›</span></div>
+          <div class="account-row" id="row-toggle-avail"><span class="label">${escapeHtml(t('availableToTalk'))}</span><input class="availability" type="checkbox" ${available ? 'checked' : ''} aria-label="Available to talk"></div>
+          <div class="account-row no-border" id="row-toggle-public"><span class="label">Show profile in Search</span><input class="availability" type="checkbox" ${isPublic ? 'checked' : ''} aria-label="Show profile in Search"></div>
+        </section>
+        <section class="settings-group">
+          <h4>NOTIFICATIONS & ALERTS</h4>
+          <div class="account-row" id="row-notif-ann"><span class="label">${escapeHtml(t('notifAnnouncements'))}</span><input class="availability" type="checkbox" ${notifSettings?.announcements !== false ? 'checked' : ''} aria-label="Announcements"></div>
+          <div class="account-row" id="row-notif-pm"><span class="label">${escapeHtml(t('notifPrivate'))}</span><input class="availability" type="checkbox" ${notifSettings?.privateMessages !== false ? 'checked' : ''} aria-label="Private messages"></div>
+          <div class="account-row" id="row-notif-grp"><span class="label">${escapeHtml(t('notifGroup'))}</span><input class="availability" type="checkbox" ${notifSettings?.groupAlerts !== false ? 'checked' : ''} aria-label="Group alerts"></div>
+          <div class="account-row ${browserPerm === 'granted' ? '' : 'no-border'}" id="row-notif-browser"><span class="label">Background phone push</span><span class="value" id="row-notif-browser-status">${escapeHtml(browserPerm === 'granted' ? 'Checking push...' : browserPerm)}</span><span class="arrow">›</span></div>
+          ${
+            browserPerm === 'granted' && currentUser
+              ? `<div class="account-row no-border" id="row-notif-test"><span class="linkval">Send test push alert</span><span><b>Test</b> <span class="arrow">›</span></span></div>`
+              : ''
+          }
+        </section>
+        <section class="settings-group">
+          <h4>STORAGE & LANGUAGE</h4>
+          ${
+            !getPwaInstallState().isInstalled
+              ? `<div class="account-row" id="row-pwa-install"><span class="linkval">Install Bitacorner App</span><span><b>Install</b> <span class="arrow">›</span></span></div>`
+              : ''
+          }
+          <div class="account-row" id="row-workspace"><span class="linkval">${escapeHtml(t('workspaceLabel'))}</span><span><b>Open</b> <span class="arrow">›</span></span></div>
+          <div class="account-row" id="row-maps"><span class="linkval">${escapeHtml(t('mapsLabel'))}</span><span><b>Open</b> <span class="arrow">›</span></span></div>
+          <div class="account-row" id="row-gdrive"><span class="label">${escapeHtml(t('gdriveLabel'))}</span><span class="value" id="row-gdrive-status">${currentUser ? 'Checking...' : 'Sign in'}</span><span class="arrow">›</span></div>
+          <div class="account-row" id="row-download-video-zip"><span class="linkval">${escapeHtml(t('downloadServerZip'))}</span><span><b>${escapeHtml(t('downloadBtn'))}</b> <span class="arrow">›</span></span></div>
+          <div class="account-row no-border" id="row-language"><span class="label">${escapeHtml(t('languageLabel'))}</span><span class="value">${escapeHtml(LANGUAGE_LABELS[langPref])}</span><span class="arrow">›</span></div>
+        </section>
+        <section class="settings-group">
+          <h4>CONNECTIONS</h4>
+          <div class="account-row" id="row-invite-friends"><span class="linkval">${escapeHtml(t('inviteFriends'))}</span><span><b>${escapeHtml(t('shareLink'))}</b> <span class="arrow">›</span></span></div>
+          <div class="account-row no-border" id="row-blocked"><span class="label">${escapeHtml(t('blockedAccounts'))}</span><span class="value">${blocksList.length}</span><span class="arrow">›</span></div>
+        </section>
+      </div>
+      <div style="text-align:center;color:var(--muted);font-size:12px;margin:22px 0 8px">Bitacorner · ${currentUser ? 'Connected' : 'Guest mode'}</div>
+      <div style="text-align:center;font-size:12px;margin:0 0 14px"><a href="/privacy.html" target="_blank" rel="noopener noreferrer" style="color:var(--blue);text-decoration:none;font-weight:600">Privacy Policy</a> · <a href="/terms.html" target="_blank" rel="noopener noreferrer" style="color:var(--blue);text-decoration:none;font-weight:600">Terms of Service</a></div>
       <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
         ${
           currentUser
@@ -6344,21 +6346,21 @@ function renderNotificationAlertsOnly(): void {
 
   html += `<div class="section-head" style="margin-top:14px"><h2>Alerts</h2><span style="display:flex;gap:12px;align-items:center">${hasUnread ? '<button class="more" id="notif-mark-all">Mark all read</button>' : ''}<button class="more" id="notif-settings-link">${escapeHtml(t('settingsTab'))}</button></span></div>`;
   html += filteredNotifs.length
-    ? filteredNotifs
+    ? `<div class="notif-stack">${filteredNotifs
         .map(
           (n) => `
           <div class="notif-item ${n.read ? '' : 'unread'}" data-notif-id="${escapeHtml(n.id)}">
             <div>
-              <div>${escapeHtml(n.text)}</div>
-              <small style="color:#8b958f">${escapeHtml(formatTime(n.createdAt))}</small>
+              <div style="font-weight:${n.read ? '500' : '700'};color:var(--ink)">${escapeHtml(n.text)}</div>
+              <small style="color:var(--muted)">${escapeHtml(formatTime(n.createdAt))}</small>
             </div>
-            <span style="display:flex;align-items:center;gap:8px;flex:none">
-              ${n.read ? '' : '<span class="price" style="color:#087c58;background:#e8f8f2">New</span>'}
-              <button type="button" class="icon-btn" data-notif-delete="${escapeHtml(n.id)}" aria-label="Delete notification" style="font-size:15px;padding:2px 4px;color:#8b958f">×</button>
+            <span style="display:flex;align-items:center;gap:10px;flex:none">
+              ${n.read ? '' : '<span class="notif-unread-label">New</span>'}
+              <button type="button" class="icon-btn" data-notif-delete="${escapeHtml(n.id)}" aria-label="Delete notification" style="font-size:15px;padding:2px 6px;color:var(--muted)">×</button>
             </span>
           </div>`
         )
-        .join('')
+        .join('')}</div>`
     : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></div><h2>No notifications</h2><p>Follows, requests, and message alerts appear here.</p></div>`;
 
   container.innerHTML = html;
@@ -6462,21 +6464,30 @@ async function showNotifications(): Promise<void> {
   announcementsList = await fetchAnnouncements();
   const isAdminUser = currentUser.email === 'muyimbwad3@gmail.com' && currentUser.emailVerified;
 
-  let headerHtml = '';
+  let headerHtml = `
+    <div class="subpage-header">
+      <button type="button" class="btn btn-compact" id="notif-back-btn">← Back</button>
+      <div class="subpage-header-title">
+        <h2>${escapeHtml(t('notificationsTitle'))}</h2>
+        <p>Community announcements & activity alerts</p>
+      </div>
+    </div>`;
   if (notifSettings?.announcements !== false) {
     headerHtml += `<div class="section-head" style="margin-top:8px"><h2>${escapeHtml(t('announcementsTitle'))}</h2></div>`;
     if (isAdminUser) {
       headerHtml += `
-        <form id="announce-form" style="margin-bottom:14px;background:#f4f7f5;padding:12px;border-radius:12px">
-          <input id="announce-title" maxlength="80" placeholder="Announcement title" style="width:100%;border:1px solid #d8dedb;border-radius:8px;padding:8px 10px;font:inherit;margin-bottom:8px;background:#fff">
-          <input id="announce-body" maxlength="400" placeholder="Announcement message..." style="width:100%;border:1px solid #d8dedb;border-radius:8px;padding:8px 10px;font:inherit;margin-bottom:8px;background:#fff">
-          <button class="btn primary" type="submit">Publish Announcement</button>
+        <form id="announce-form" class="announce-composer-card">
+          <input id="announce-title" maxlength="80" placeholder="Announcement title">
+          <input id="announce-body" maxlength="400" placeholder="Announcement message...">
+          <button class="btn primary btn-compact" type="submit">Publish Announcement</button>
         </form>`;
     }
   }
 
   contentEl.innerHTML = `${headerHtml}<div id="notif-alerts-list"></div>`;
   renderNotificationAlertsOnly();
+
+  document.getElementById('notif-back-btn')?.addEventListener('click', () => void showTab('Timeline'));
 
   document.getElementById('announce-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
