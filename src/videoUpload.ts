@@ -3,16 +3,23 @@ import routerModuleRaw from '../server/bitacornerVideoRouter.mjs?raw';
 import { apiUrl, getApiBaseUrl } from './apiBase';
 import { auth } from './firebase';
 import {
+  VIDEO_DRIVE_FILE_ID_REGEX,
   VIDEO_MAX_BYTES,
   VIDEO_MAX_DURATION_SEC,
   formatBytesHuman,
   formatVideoDuration,
+  isValidMediaImageUrl,
 } from './validation';
 
-export function resolveVideoStreamUrl(storedUrl: string): string {
+export function resolveVideoStreamUrl(storedUrl: string, driveFileId?: string): string {
   const clean = storedUrl.trim();
   if (clean.startsWith('/api/videos/')) {
-    return `${getApiBaseUrl()}${clean}`;
+    const cleanDf = (driveFileId ?? '').trim();
+    const withDf =
+      cleanDf && VIDEO_DRIVE_FILE_ID_REGEX.test(cleanDf) && !clean.includes('df=')
+        ? `${clean}${clean.includes('?') ? '&' : '?'}df=${encodeURIComponent(cleanDf)}`
+        : clean;
+    return `${getApiBaseUrl()}${withDf}`;
   }
   return clean;
 }
@@ -38,6 +45,7 @@ export interface ProbedVideoInfo {
   file: File;
   mimeType: string;
   durationSec: number;
+  posterDataUrl?: string;
 }
 
 export async function probeVideoDurationSec(file: File): Promise<number> {
@@ -115,11 +123,96 @@ export async function validateAndProbeVideo(file: File): Promise<ProbedVideoInfo
     );
   }
 
+  const posterDataUrl = await extractVideoPosterDataUrl(stableFile, durationSec);
+
   return {
     file: stableFile,
     mimeType: resolvedMime,
     durationSec,
+    ...(posterDataUrl ? { posterDataUrl } : {}),
   };
+}
+
+export async function extractVideoPosterDataUrl(
+  file: File,
+  durationSec = 0
+): Promise<string | undefined> {
+  if (
+    typeof document === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return undefined;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.preload = 'auto';
+  video.muted = true;
+  video.playsInline = true;
+
+  return new Promise<string | undefined>((resolve) => {
+    let settled = false;
+    const finish = (result?: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeAttribute('src');
+      try {
+        video.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+      URL.revokeObjectURL(objectUrl);
+      resolve(result);
+    };
+
+    const captureFrame = () => {
+      try {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (!vw || !vh) {
+          finish(undefined);
+          return;
+        }
+        const maxWidth = 540;
+        const scale = vw > maxWidth ? maxWidth / vw : 1;
+        const cw = Math.max(1, Math.round(vw * scale));
+        const ch = Math.max(1, Math.round(vh * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish(undefined);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, cw, ch);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        finish(isValidMediaImageUrl(dataUrl) ? dataUrl : undefined);
+      } catch {
+        finish(undefined);
+      }
+    };
+
+    const timer = window.setTimeout(() => finish(undefined), 3500);
+    video.onerror = () => finish(undefined);
+    video.onseeked = captureFrame;
+    video.onloadeddata = () => {
+      const targetSec =
+        Number.isFinite(durationSec) && durationSec > 1.2
+          ? Math.min(0.6, durationSec * 0.15)
+          : 0.1;
+      if (targetSec > 0.05) {
+        try {
+          video.currentTime = targetSec;
+          return;
+        } catch {
+          // Fall through to immediate frame capture
+        }
+      }
+      captureFrame();
+    };
+    video.src = objectUrl;
+  });
 }
 
 export interface VideoUploadProgress {
@@ -134,6 +227,7 @@ export interface UploadedVideoResult {
   size: number;
   durationSec: number;
   mimeType: string;
+  driveFileId?: string;
 }
 
 async function parseApiJsonResponse<T extends { error?: string }>(
@@ -301,7 +395,10 @@ export async function deleteServerVideoById(videoId: string): Promise<void> {
   }).catch(() => undefined);
 }
 
-export async function fetchServerVideoInfo(videoId: string): Promise<{
+export async function fetchServerVideoInfo(
+  videoId: string,
+  driveFileId?: string
+): Promise<{
   httpStatus: number;
   exists: boolean;
   mimeType?: string;
@@ -312,7 +409,12 @@ export async function fetchServerVideoInfo(videoId: string): Promise<{
       ? window.setTimeout(() => controller.abort(), 15_000)
       : null;
   try {
-    const res = await fetch(apiUrl(`/api/videos/${encodeURIComponent(videoId)}/info`), {
+    const cleanDf = (driveFileId ?? '').trim();
+    const qs =
+      cleanDf && VIDEO_DRIVE_FILE_ID_REGEX.test(cleanDf)
+        ? `?df=${encodeURIComponent(cleanDf)}`
+        : '';
+    const res = await fetch(apiUrl(`/api/videos/${encodeURIComponent(videoId)}/info${qs}`), {
       method: 'GET',
       cache: 'no-store',
       signal: controller?.signal,

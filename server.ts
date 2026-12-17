@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
@@ -45,8 +47,11 @@ import {
 import {
   exchangeCodeForGoogleTokens,
   fetchGoogleDriveAccountInfo,
+  fetchGoogleDriveMediaResponse,
+  getGoogleDriveVideoMeta,
   refreshGoogleDriveTokenSet,
   revokeGoogleDriveTokenBestEffort,
+  uploadVideoFileToGoogleDrive,
   upsertJsonBackupInGoogleDrive,
 } from './server/gdriveApi.ts';
 import {
@@ -60,8 +65,16 @@ import {
   initVideoUploadSession,
   isValidVideoId,
   resolveAllowedVideoMime,
+  setVideoDriveFileId,
   writeVideoChunk,
 } from './server/videoStore.ts';
+import {
+  getVapidPublicKey,
+  removeUserPushSubscription,
+  sanitizeIncomingSubscription,
+  saveUserPushSubscription,
+  sendWebPushToUser,
+} from './server/pushStore.ts';
 import { createZipBuffer } from './server/zipBuilder.ts';
 
 function loadFirebaseConfigJson(): { projectId?: string; oAuthClientId?: string } | null {
@@ -1044,6 +1057,80 @@ app.put(
   handleVideoChunkUpload
 );
 
+const DRIVE_FILE_ID_REGEX = /^[a-zA-Z0-9_\-]{10,128}$/;
+const VIDEO_DRIVE_ARCHIVE_LIMIT_BYTES = 250 * 1024 * 1024;
+let cachedEnvDriveToken: { accessToken: string; expiryDateMs: number } | null = null;
+
+async function resolveVideoArchiveAccessToken(preferredUid?: string): Promise<string | null> {
+  const adminDest = getAdminDestinationRecord();
+  if (adminDest) {
+    try {
+      const fresh = await refreshGoogleDriveTokenSet(adminDest.tokens);
+      if (fresh.accessToken !== adminDest.tokens.accessToken) {
+        updateAdminDestinationTokens(fresh);
+      }
+      return fresh.accessToken;
+    } catch {
+      // Fall through to env or personal token
+    }
+  }
+
+  const envRefreshToken = (process.env['GDRIVE_ADMIN_REFRESH_TOKEN'] || '').trim();
+  if (envRefreshToken) {
+    try {
+      if (cachedEnvDriveToken && Date.now() < cachedEnvDriveToken.expiryDateMs - 60_000) {
+        return cachedEnvDriveToken.accessToken;
+      }
+      const fresh = await refreshGoogleDriveTokenSet({
+        accessToken: '',
+        refreshToken: envRefreshToken,
+        expiryDateMs: 0,
+        scope: DRIVE_FILE_SCOPE,
+        tokenType: 'Bearer',
+      });
+      cachedEnvDriveToken = {
+        accessToken: fresh.accessToken,
+        expiryDateMs: fresh.expiryDateMs,
+      };
+      return fresh.accessToken;
+    } catch {
+      // Fall through
+    }
+  }
+
+  if (preferredUid) {
+    const personal = getPersonalDriveConnectionRecord(preferredUid);
+    if (personal) {
+      try {
+        const fresh = await refreshGoogleDriveTokenSet(personal.tokens);
+        if (fresh.accessToken !== personal.tokens.accessToken) {
+          savePersonalDriveConnection({
+            uid: preferredUid,
+            account: personal.record.account,
+            tokens: fresh,
+          });
+        }
+        return fresh.accessToken;
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  return null;
+}
+
+function readSafeDriveFileIdFromReq(req: Request, metaDriveId?: string): string | null {
+  const rawQuery = typeof req.query['df'] === 'string' ? req.query['df'].trim() : '';
+  if (rawQuery && DRIVE_FILE_ID_REGEX.test(rawQuery)) {
+    return rawQuery;
+  }
+  if (metaDriveId && DRIVE_FILE_ID_REGEX.test(metaDriveId)) {
+    return metaDriveId;
+  }
+  return null;
+}
+
 app.post('/api/videos/complete/:uploadId', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
   if (!hasAllowedBearerMutationOrigin(req)) {
     res.status(403).json({ error: 'Forbidden origin' });
@@ -1061,12 +1148,35 @@ app.post('/api/videos/complete/:uploadId', requireFirebaseUser, async (req: Auth
       uploadId,
       ownerUid: req.firebaseUid!,
     });
+
+    let driveFileId: string | undefined;
+    if (meta.totalBytes <= VIDEO_DRIVE_ARCHIVE_LIMIT_BYTES) {
+      try {
+        const archiveToken = await resolveVideoArchiveAccessToken(req.firebaseUid);
+        if (archiveToken) {
+          const uploadedDrive = await uploadVideoFileToGoogleDrive({
+            accessToken: archiveToken,
+            folderName: 'Bitacorner Videos',
+            fileName: `bitacorner_${meta.videoId}_${meta.fileName}`,
+            mimeType: meta.mimeType || 'video/mp4',
+            filePath: dataPathForVideo(meta.videoId),
+            totalBytes: meta.totalBytes,
+          });
+          driveFileId = uploadedDrive.fileId;
+          setVideoDriveFileId(meta.videoId, driveFileId);
+        }
+      } catch (driveErr) {
+        console.warn('[videoArchive] Non-fatal Google Drive mirror failed:', driveErr);
+      }
+    }
+
     res.json({
       videoId: meta.videoId,
       streamUrl: `/api/videos/${meta.videoId}/stream`,
       size: meta.totalBytes,
       durationSec: meta.durationSec,
       mimeType: meta.mimeType,
+      ...(driveFileId ? { driveFileId } : {}),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Could not finalize video';
@@ -1103,48 +1213,129 @@ app.get('/api/videos/:videoId/info', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const videoId = typeof req.params['videoId'] === 'string' ? req.params['videoId'] : '';
   const meta = getVideoMetaById(videoId);
-  if (!meta || !meta.complete) {
-    res.status(404).json({ videoId, exists: false, error: 'Video not found' });
-    return;
+  if (meta && meta.complete) {
+    try {
+      const filePath = dataPathForVideo(videoId);
+      const stat = await fs.promises.stat(filePath);
+      if (stat.isFile() && stat.size > 0) {
+        res.json({
+          videoId,
+          exists: true,
+          size: stat.size,
+          mimeType: meta.mimeType || 'video/mp4',
+          durationSec: meta.durationSec || 0,
+        });
+        return;
+      }
+    } catch {
+      // Local disk file missing — try Drive fallback below
+    }
   }
-  try {
-    const filePath = dataPathForVideo(videoId);
-    const stat = await fs.promises.stat(filePath);
-    res.json({
-      videoId,
-      exists: stat.isFile() && stat.size > 0,
-      size: stat.size,
-      mimeType: meta.mimeType || 'video/mp4',
-      durationSec: meta.durationSec || 0,
-    });
-  } catch {
-    res.status(404).json({ videoId, exists: false, error: 'Video stream unavailable' });
+
+  const driveFileId = readSafeDriveFileIdFromReq(req, meta?.driveFileId);
+  if (driveFileId) {
+    try {
+      const archiveToken = await resolveVideoArchiveAccessToken(meta?.ownerUid);
+      if (archiveToken) {
+        const driveMeta = await getGoogleDriveVideoMeta(archiveToken, driveFileId);
+        if (driveMeta) {
+          res.json({
+            videoId,
+            exists: true,
+            size: driveMeta.size,
+            mimeType: meta?.mimeType || driveMeta.mimeType || 'video/mp4',
+            durationSec: meta?.durationSec || 0,
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fall through to 404
+    }
   }
+
+  res.status(404).json({ videoId, exists: false, error: 'Video stream unavailable' });
 });
 
 app.get('/api/videos/:videoId/stream', async (req, res) => {
   const videoId = typeof req.params['videoId'] === 'string' ? req.params['videoId'] : '';
   const meta = getVideoMetaById(videoId);
-  if (!meta || !meta.complete) {
+  const driveFileId = readSafeDriveFileIdFromReq(req, meta?.driveFileId);
+
+  let filePath = '';
+  let fileSize = 0;
+  let localFound = false;
+
+  if (meta && meta.complete) {
+    try {
+      filePath = dataPathForVideo(videoId);
+      const stat = await fs.promises.stat(filePath);
+      if (stat.isFile() && stat.size > 0) {
+        fileSize = stat.size;
+        localFound = true;
+      }
+    } catch {
+      localFound = false;
+    }
+  }
+
+  if (!localFound && driveFileId) {
+    try {
+      const archiveToken = await resolveVideoArchiveAccessToken(meta?.ownerUid);
+      if (archiveToken) {
+        const driveMeta = await getGoogleDriveVideoMeta(archiveToken, driveFileId);
+        if (driveMeta) {
+          const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : undefined;
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Type', meta?.mimeType || driveMeta.mimeType || 'video/mp4');
+          res.setHeader('Content-Disposition', 'inline');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+          res.setHeader('Vary', 'Origin, Range');
+
+          if (req.method === 'HEAD') {
+            res.status(200);
+            res.setHeader('Content-Length', String(driveMeta.size));
+            res.end();
+            return;
+          }
+
+          const driveRes = await fetchGoogleDriveMediaResponse(archiveToken, driveFileId, rangeHeader);
+          if (driveRes.ok || driveRes.status === 206) {
+            res.status(driveRes.status);
+            const upstreamRange = driveRes.headers.get('content-range');
+            const upstreamLen = driveRes.headers.get('content-length');
+            if (upstreamRange) res.setHeader('Content-Range', upstreamRange);
+            if (upstreamLen) res.setHeader('Content-Length', upstreamLen);
+            if (!driveRes.body) {
+              res.end();
+              return;
+            }
+            const nodeStream = Readable.fromWeb(driveRes.body as unknown as NodeWebReadableStream<Uint8Array>);
+            nodeStream.on('error', () => {
+              if (!res.headersSent) res.status(500).end();
+              else res.end();
+            });
+            res.on('close', () => nodeStream.destroy());
+            nodeStream.pipe(res);
+            return;
+          }
+        }
+      }
+    } catch {
+      // Fall through to 404
+    }
+  }
+
+  if (!localFound) {
     res.setHeader('Cache-Control', 'no-store');
     res.status(404).json({ error: 'Video not found', code: 'VIDEO_NOT_FOUND' });
     return;
   }
 
-  let filePath: string;
-  let fileSize: number;
-  try {
-    filePath = dataPathForVideo(videoId);
-    const stat = await fs.promises.stat(filePath);
-    fileSize = stat.size;
-  } catch {
-    res.setHeader('Cache-Control', 'no-store');
-    res.status(404).json({ error: 'Video stream unavailable', code: 'VIDEO_NOT_FOUND' });
-    return;
-  }
-
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Type', meta.mimeType || 'video/mp4');
+  res.setHeader('Content-Type', meta?.mimeType || 'video/mp4');
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -1323,6 +1514,80 @@ Supports chunked uploads up to 4 GB / 60 minutes (TikTok spec) and HTTP 206 Rang
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Length', String(zipBuffer.length));
   res.send(zipBuffer);
+});
+
+app.get('/api/push/public-key', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ publicKey: getVapidPublicKey() });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Push notifications unavailable',
+    });
+  }
+});
+
+app.post('/api/push/subscribe', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const sub = sanitizeIncomingSubscription(req.body?.subscription ?? req.body);
+  if (!sub) {
+    res.status(400).json({ error: 'Invalid Web Push subscription payload' });
+    return;
+  }
+  const count = saveUserPushSubscription(req.firebaseUid!, sub);
+  res.json({ ok: true, devices: count });
+});
+
+app.post('/api/push/unsubscribe', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : undefined;
+  removeUserPushSubscription(req.firebaseUid!, endpoint);
+  res.json({ ok: true });
+});
+
+app.post('/api/push/dispatch', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    recipientUid?: unknown;
+    title?: unknown;
+    body?: unknown;
+    url?: unknown;
+    tag?: unknown;
+  };
+  const recipientUid = typeof body.recipientUid === 'string' ? body.recipientUid.trim() : '';
+  const msgBody = typeof body.body === 'string' ? body.body.trim() : '';
+  const title = typeof body.title === 'string' ? body.title.trim() : 'Bitacorner';
+  const url = typeof body.url === 'string' ? body.url.trim() : '/';
+  const tag = typeof body.tag === 'string' ? body.tag.trim() : 'bitacorner';
+
+  if (!recipientUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(recipientUid) || !msgBody) {
+    res.status(400).json({ error: 'Valid recipientUid and message body are required' });
+    return;
+  }
+
+  try {
+    const result = await sendWebPushToUser({
+      recipientUid,
+      title,
+      body: msgBody,
+      url,
+      tag,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Push dispatch failed',
+    });
+  }
 });
 
 app.use('/api', (_req, res) => {

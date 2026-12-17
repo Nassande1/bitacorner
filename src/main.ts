@@ -1,6 +1,6 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type { Unsubscribe } from 'firebase/firestore';
-import { warmBackendHealth } from './apiBase';
+import { apiUrl, warmBackendHealth } from './apiBase';
 import { auth } from './firebase';
 import {
   getSavedLanguageSetting,
@@ -48,9 +48,12 @@ import {
   type WorkspaceServiceTab,
 } from './workspaceUi';
 import {
+  getBackgroundPushActive,
   getPwaInstallState,
   initPwaSupport,
+  isWebPushSupported,
   onPwaStateChange,
+  subscribeToBackgroundPush,
   triggerNativePwaInstall,
 } from './pwa';
 import {
@@ -260,42 +263,70 @@ let invitationsList: InvitationRecord[] = [];
 
 type AccountSubtab = 'Profile' | 'Settings' | 'Blocked' | 'GoogleDrive' | 'Workspace' | 'Maps';
 
-function resolveInitialPanelSubtab(): AccountSubtab | null {
+function resolveInitialRouteFromUrl(): {
+  tab: TabName;
+  accountSubtab: AccountSubtab;
+} {
   try {
     const params = new URLSearchParams(window.location.search);
     const panel = (params.get('panel') || '').toLowerCase();
+    const tabParam = (params.get('tab') || '').toLowerCase();
+    let changedUrl = false;
+    let resolvedTab: TabName = 'Search';
+    let resolvedAccountSubtab: AccountSubtab = 'Profile';
+
     if (panel === 'gdrive' || window.location.hash === '#gdrive') {
       params.delete('panel');
-      const remaining = params.toString();
-      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
-      window.history.replaceState({}, '', cleanUrl);
-      return 'GoogleDrive';
-    }
-    if (panel === 'workspace' || window.location.hash === '#workspace') {
+      changedUrl = true;
+      resolvedTab = 'Account';
+      resolvedAccountSubtab = 'GoogleDrive';
+    } else if (panel === 'workspace' || window.location.hash === '#workspace') {
       params.delete('panel');
-      const remaining = params.toString();
-      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
-      window.history.replaceState({}, '', cleanUrl);
-      return 'Workspace';
-    }
-    if (panel === 'maps' || window.location.hash === '#maps') {
+      changedUrl = true;
+      resolvedTab = 'Account';
+      resolvedAccountSubtab = 'Workspace';
+    } else if (panel === 'maps' || window.location.hash === '#maps') {
       params.delete('panel');
+      changedUrl = true;
+      resolvedTab = 'Account';
+      resolvedAccountSubtab = 'Maps';
+    } else if (tabParam) {
+      const tabLookup: Record<string, TabName> = {
+        search: 'Search',
+        timeline: 'Timeline',
+        chat: 'Chat',
+        wallet: 'Wallet',
+        requests: 'Requests',
+        account: 'Account',
+      };
+      if (tabLookup[tabParam]) {
+        resolvedTab = tabLookup[tabParam];
+        params.delete('tab');
+        changedUrl = true;
+      }
+    }
+
+    if (params.has('post')) {
+      resolvedTab = 'Timeline';
+    }
+
+    if (changedUrl) {
       const remaining = params.toString();
       const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}`;
       window.history.replaceState({}, '', cleanUrl);
-      return 'Maps';
     }
+
+    return { tab: resolvedTab, accountSubtab: resolvedAccountSubtab };
   } catch {
-    // Ignore URL restrictions
+    return { tab: 'Search', accountSubtab: 'Profile' };
   }
-  return null;
 }
 
-const initialPanelSubtab = resolveInitialPanelSubtab();
-let activeTab: TabName = initialPanelSubtab ? 'Account' : 'Search';
+const initialRoute = resolveInitialRouteFromUrl();
+let activeTab: TabName = initialRoute.tab;
 let activeSearchFilterMode: '' | 'following' | 'all' | 'category' = '';
 let activeCategoryFilter = '';
-let activeAccountSubtab: AccountSubtab = initialPanelSubtab ?? 'Profile';
+let activeAccountSubtab: AccountSubtab = initialRoute.accountSubtab;
 let activeWalletSubtab: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw' = 'Transactions';
 let activeRequestSubtab: 'All' | 'Incoming' | 'Outgoing' = 'All';
 let activeFeedFilter: 'all' | 'public' | 'followers' | 'mine' | 'meetups' = 'all';
@@ -327,25 +358,44 @@ let lastPresenceTouchMs = 0;
 let seenNotifIds = new Set<string>();
 let skippedLoginOnce = false;
 let onboardingCategoryDismissed = false;
-let pendingInviteId: string | null = readPendingInviteFromUrlOrStorage();
+const PENDING_INVITE_STORAGE_KEY = 'bitacorner_pending_invite';
+const PENDING_POST_STORAGE_KEY = 'bitacorner_pending_post';
+const PENDING_PROFILE_STORAGE_KEY = 'bitacorner_pending_profile';
+let pendingInviteId: string | null = readPendingParamFromUrlOrStorage(
+  'invite',
+  PENDING_INVITE_STORAGE_KEY,
+  /^[a-zA-Z0-9_\-]{1,128}$/
+);
+let pendingPostId: string | null = readPendingParamFromUrlOrStorage(
+  'post',
+  PENDING_POST_STORAGE_KEY,
+  /^[a-zA-Z0-9_\-]{1,128}$/
+);
+let pendingProfileUsername: string | null = readPendingParamFromUrlOrStorage(
+  'u',
+  PENDING_PROFILE_STORAGE_KEY,
+  /^[a-zA-Z0-9_.]{1,32}$/
+)?.toLowerCase() ?? null;
 let toastTimer: number | undefined;
 
-const PENDING_INVITE_STORAGE_KEY = 'bitacorner_pending_invite';
-
-function readPendingInviteFromUrlOrStorage(): string | null {
+function readPendingParamFromUrlOrStorage(
+  paramName: string,
+  storageKey: string,
+  pattern: RegExp
+): string | null {
   try {
     const params = new URLSearchParams(window.location.search);
-    const fromUrl = (params.get('invite') ?? '').trim();
-    if (/^[a-zA-Z0-9_\-]{1,128}$/.test(fromUrl)) {
-      window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, fromUrl);
-      params.delete('invite');
+    const fromUrl = (params.get(paramName) ?? '').trim();
+    if (pattern.test(fromUrl)) {
+      window.sessionStorage.setItem(storageKey, fromUrl);
+      params.delete(paramName);
       const remaining = params.toString();
       const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', cleanUrl);
       return fromUrl;
     }
-    const stored = (window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY) ?? '').trim();
-    return /^[a-zA-Z0-9_\-]{1,128}$/.test(stored) ? stored : null;
+    const stored = (window.sessionStorage.getItem(storageKey) ?? '').trim();
+    return pattern.test(stored) ? stored : null;
   } catch {
     return null;
   }
@@ -358,6 +408,92 @@ function clearPendingInvite(): void {
   } catch {
     // Ignore sessionStorage restrictions
   }
+}
+
+function clearPendingDeepLinks(): void {
+  pendingPostId = null;
+  pendingProfileUsername = null;
+  try {
+    window.sessionStorage.removeItem(PENDING_POST_STORAGE_KEY);
+    window.sessionStorage.removeItem(PENDING_PROFILE_STORAGE_KEY);
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+}
+
+function buildDeepLinkUrl(paramName: 'post' | 'u', value: string): string {
+  const origin =
+    typeof window !== 'undefined' && window.location.origin.startsWith('http')
+      ? window.location.origin
+      : 'https://bitacorn.cfd';
+  return `${origin}/?${paramName}=${encodeURIComponent(value)}`;
+}
+
+async function shareOrCopyDeepLink(
+  url: string,
+  title: string,
+  text: string,
+  copiedToast = 'Share link copied'
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title, text, url });
+      return;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+    }
+  }
+  const copied = await copyTextUniversal(url);
+  toast(copied ? copiedToast : url);
+}
+
+async function handlePendingDeepLinksIfNeeded(): Promise<boolean> {
+  if (!currentUser || !publicProfile) return false;
+
+  if (pendingProfileUsername) {
+    const targetUsername = pendingProfileUsername;
+    clearPendingDeepLinks();
+    if (!publicProfiles.length) {
+      publicProfiles = await fetchPublicProfiles();
+    }
+    const target =
+      publicProfiles.find((p) => p.username.toLowerCase() === targetUsername) ??
+      (publicProfile.username.toLowerCase() === targetUsername ? publicProfile : null);
+    if (target) {
+      openPersonModal(target.uid);
+      return true;
+    }
+    toast(`Profile @${targetUsername} not found or hidden`);
+    return false;
+  }
+
+  if (pendingPostId) {
+    const targetPostId = pendingPostId;
+    clearPendingDeepLinks();
+    activeFeedFilter = 'all';
+    if (activeTab !== 'Timeline') {
+      await showTab('Timeline');
+    } else {
+      await renderTimeline('', false);
+    }
+    const cardEl = document.querySelector<HTMLElement>(
+      `[data-post-card="${CSS.escape(targetPostId)}"]`
+    );
+    if (cardEl) {
+      cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      cardEl.style.borderColor = '#0d9466';
+      cardEl.style.boxShadow = '0 0 0 3px rgba(13, 148, 102, 0.18)';
+      window.setTimeout(() => {
+        cardEl.style.borderColor = '#edf0ee';
+        cardEl.style.boxShadow = '0 2px 8px #00000006';
+      }, 3600);
+      return true;
+    }
+    toast('Post may be private or no longer available');
+    return false;
+  }
+
+  return false;
 }
 
 const contentEl = document.getElementById('content') as HTMLElement;
@@ -1220,17 +1356,25 @@ function openPwaInstallModal(): void {
     });
     return;
   }
+  const liveUrl =
+    typeof window !== 'undefined' && window.location.hostname.endsWith('bitacorn.cfd')
+      ? window.location.origin
+      : 'https://bitacorn.cfd';
+
   if (pwa.isIOS) {
     openModal(`
       <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
       <h2>Install on iPhone / iPad</h2>
-      <p style="margin-top:8px">Add Bitacorner to your Home Screen for full-screen mobile access and offline caching:</p>
+      <p style="margin-top:8px">Add Bitacorner to your Home Screen for full-screen app launch, cached access, and background alerts:</p>
       <div style="text-align:left;background:#f5f9f7;border:1px solid #dfeae4;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.55;margin:14px 0">
-        1. Tap the <b>Share</b> icon in Safari's toolbar.<br>
-        2. Scroll down and tap <b>Add to Home Screen</b>.<br>
-        3. Tap <b>Add</b> to install Bitacorner.
+        1. Open <b>${escapeHtml(liveUrl)}</b> in Safari.<br>
+        2. Tap the <b>Share</b> icon in Safari's toolbar.<br>
+        3. Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.
       </div>
-      <button type="button" class="btn primary" id="pwa-guide-close" style="width:100%">Got it</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn" id="pwa-copy-link" style="flex:1">Copy App Link</button>
+        <button type="button" class="btn primary" id="pwa-guide-close" style="flex:1">Got it</button>
+      </div>
     `);
   } else {
     const inEmbeddedFrame = (() => {
@@ -1242,18 +1386,28 @@ function openPwaInstallModal(): void {
     })();
     openModal(`
       <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
-      <h2>Install Bitacorner App</h2>
-      <p style="margin-top:8px">Install Bitacorner on your phone or desktop for fast home-screen launch and offline support:</p>
+      <h2>${pwa.isAndroid ? 'Install on Android Phone' : 'Install Bitacorner App'}</h2>
+      <p style="margin-top:8px">Get Bitacorner right on your phone home screen like a native app — instant launch, no Play Store delay:</p>
       <div style="text-align:left;background:#f5f9f7;border:1px solid #dfeae4;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.55;margin:14px 0">
         ${
           inEmbeddedFrame
-            ? 'Browsers block app installation inside an embedded preview. Open your published app link directly in Chrome, Edge, or Safari, then choose <b>Install app</b> or <b>Add to Home screen</b>.'
-            : 'Open your browser menu (⋮ or share icon) and choose <b>Install app</b> or <b>Add to Home screen</b>. If Chrome says the app cannot be installed on a private dev link, publish the app and install from the live shared URL.'
+            ? `Open <b>${escapeHtml(liveUrl)}</b> in Chrome or Safari, then tap the menu (<b>⋮</b>) and select <b>Install app</b> or <b>Add to Home screen</b>.`
+            : pwa.isAndroid
+            ? `1. Make sure you are in <b>Chrome</b> (not WhatsApp/Facebook in-app browser).<br>2. Tap <b>⋮</b> (top-right menu) → <b>Install app</b> or <b>Add to Home screen</b>.<br>3. Confirm <b>Install</b> to place Bitacorner on your home screen.`
+            : `Click the install icon in your browser's address bar, or open menu (<b>⋮</b>) → <b>Install Bitacorner</b>.`
         }
       </div>
-      <button type="button" class="btn primary" id="pwa-guide-close" style="width:100%">Close</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn" id="pwa-copy-link" style="flex:1">Copy ${escapeHtml(liveUrl.replace(/^https?:\/\//, ''))}</button>
+        <button type="button" class="btn primary" id="pwa-guide-close" style="flex:1">Got it</button>
+      </div>
     `);
   }
+  document.getElementById('pwa-copy-link')?.addEventListener('click', () => {
+    void copyTextUniversal(liveUrl).then((copied) => {
+      toast(copied ? `Copied ${liveUrl}` : liveUrl);
+    });
+  });
   document.getElementById('pwa-guide-close')?.addEventListener('click', closeModal);
 }
 
@@ -1269,7 +1423,7 @@ function renderTopbar(titleOverride?: string): void {
   }
   const hasUnread = visibleNotifications().some((n) => !n.read);
   const pwa = getPwaInstallState();
-  const showInstallBtn = !pwa.isInstalled && (pwa.canPromptNativeInstall || pwa.isIOS);
+  const showInstallBtn = !pwa.isInstalled;
   topbarEl.innerHTML = `
     <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
     <div class="top-actions" style="align-items:center">
@@ -2449,6 +2603,7 @@ function openPersonModal(uid: string): void {
         ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
              <button class="btn primary" id="modal-edit-me">${escapeHtml(t('editProfile'))}</button>
              <button class="btn" id="modal-edit-my-photo">${escapeHtml(getMemberPhotoUrl(currentUser?.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</button>
+             <button class="btn" id="modal-share-profile">Share Profile</button>
            </div>`
         : blocked
         ? `
@@ -2490,6 +2645,7 @@ function openPersonModal(uid: string): void {
             }
             <button class="btn" id="modal-direct-chat">Message</button>
             <button class="btn" id="modal-toggle-follow">${active ? 'Following' : 'Follow'}</button>
+            <button class="btn" id="modal-share-profile">Share Profile</button>
             <button class="btn" id="modal-toggle-block" style="color:#b43232;border-color:#e8c7c7">Block</button>
           </div>
           ${
@@ -2512,6 +2668,14 @@ function openPersonModal(uid: string): void {
   });
   document.getElementById('modal-edit-my-photo')?.addEventListener('click', () => {
     openProfilePhotoModal();
+  });
+  document.getElementById('modal-share-profile')?.addEventListener('click', () => {
+    const profileUrl = buildDeepLinkUrl('u', p.username);
+    void shareOrCopyDeepLink(
+      profileUrl,
+      `${p.name} on Bitacorner`,
+      `Connect with ${p.name} (@${p.username}) on Bitacorner`
+    );
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-rate-star]').forEach((btn) => {
@@ -3096,7 +3260,7 @@ function renderPostCardHtml(post: PostRecord, highlightNew = false): string {
   const commentsCount = eng?.commentsCount ?? 0;
 
   return `
-    <article style="background:${isNewPost ? '#f4fbf8' : '#fff'};border:1px solid ${isNewPost ? '#90d9bc' : '#edf0ee'};border-radius:12px;padding:16px;margin-bottom:13px;box-shadow:0 2px 8px #00000006">
+    <article data-post-card="${escapeHtml(post.id)}" style="background:${isNewPost ? '#f4fbf8' : '#fff'};border:1px solid ${isNewPost ? '#90d9bc' : '#edf0ee'};border-radius:12px;padding:16px;margin-bottom:13px;box-shadow:0 2px 8px #00000006">
       <div style="display:flex;justify-content:space-between;align-items:center;color:#26312b;font-size:13px">
         <button type="button" data-post-author="${escapeHtml(post.authorUid)}" style="border:0;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left;display:inline-flex;align-items:center;gap:8px"><span class="avatar-inline">${avatarHtml(post.authorName, getMemberPhotoUrl(post.authorUid, authorProf?.photoUrl))}</span><span><b>${escapeHtml(post.authorName)}</b> <span class="handle-short">@${escapeHtml(post.authorUsername)}${badge}</span></span></button>
         <span style="display:flex;align-items:center;gap:8px">
@@ -3108,10 +3272,13 @@ function renderPostCardHtml(post: PostRecord, highlightNew = false): string {
       ${
         hasVideo && post.videoUrl
           ? (() => {
-              const resolvedStreamUrl = resolveVideoStreamUrl(post.videoUrl);
+              const resolvedStreamUrl = resolveVideoStreamUrl(post.videoUrl, post.videoDriveFileId);
               const serverVideoId = extractServerVideoId(post.videoUrl) ?? '';
-              return `<div class="video-post-frame" data-video-frame data-video-url="${escapeHtml(resolvedStreamUrl)}" data-video-id="${escapeHtml(serverVideoId)}">
-               <video class="video-post-player" controls playsinline webkit-playsinline x5-playsinline="true" x5-video-player-type="h5" preload="metadata" src="${escapeHtml(resolvedStreamUrl)}"></video>
+              const posterAttr = isValidMediaImageUrl(post.videoPosterDataUrl)
+                ? ` poster="${escapeHtml(post.videoPosterDataUrl)}"`
+                : '';
+              return `<div class="video-post-frame" data-video-frame data-video-url="${escapeHtml(resolvedStreamUrl)}" data-video-id="${escapeHtml(serverVideoId)}" data-video-drive-id="${escapeHtml(post.videoDriveFileId || '')}">
+               <video class="video-post-player" controls playsinline webkit-playsinline x5-playsinline="true" x5-video-player-type="h5" preload="metadata"${posterAttr} src="${escapeHtml(resolvedStreamUrl)}"></video>
                <div class="video-status-banner" hidden></div>
              </div>
              ${metaParts ? `<div class="video-meta-row"><span>${escapeHtml(metaParts)}</span></div>` : ''}`;
@@ -3131,6 +3298,7 @@ function renderPostCardHtml(post: PostRecord, highlightNew = false): string {
       <div class="post-actions-bar">
         <button type="button" class="post-action-btn ${likedByMe ? 'liked' : ''}" data-like-post="${escapeHtml(post.id)}" aria-label="Like post">${likedByMe ? '♥' : '♡'} <span>${likeCount}</span></button>
         <button type="button" class="post-action-btn" data-comment-post="${escapeHtml(post.id)}" aria-label="Comments">💬 <span>${commentsCount}</span></button>
+        <button type="button" class="post-action-btn" data-share-post="${escapeHtml(post.id)}" aria-label="Share post">Share</button>
         ${currentUser ? `<button type="button" class="post-action-btn" data-save-post-task="${escapeHtml(post.id)}" style="margin-left:auto">+ Save to Tasks</button>` : ''}
       </div>
     </article>`;
@@ -3144,7 +3312,7 @@ function getPostsListSignature(posts: PostRecord[], extraKey = ''): string {
     const photo = getMemberPhotoUrl(p.authorUid, authorProf?.photoUrl);
     const eng = postEngagementMap.get(p.id);
     const likedFlag = currentUser && eng?.likeUids.includes(currentUser.uid) ? 1 : 0;
-    return `${p.id}|${p.text}|${p.visibility}|${p.videoUrl ?? ''}|${p.imageDataUrl ? p.imageDataUrl.length : 0}|${p.updatedAt?.seconds ?? ''}|${photo}|${eng?.likeUids.length ?? -1}:${likedFlag}:${eng?.commentsCount ?? -1}`;
+    return `${p.id}|${p.text}|${p.visibility}|${p.videoUrl ?? ''}|${p.videoDriveFileId ?? ''}|${p.videoPosterDataUrl ? 1 : 0}|${p.imageDataUrl ? p.imageDataUrl.length : 0}|${p.updatedAt?.seconds ?? ''}|${photo}|${eng?.likeUids.length ?? -1}:${likedFlag}:${eng?.commentsCount ?? -1}`;
   });
   return `${currentUser?.uid ?? ''}|${extraKey}|${rows.join(';;')}`;
 }
@@ -3360,6 +3528,20 @@ function bindPostCardActions(container: HTMLElement): void {
       toast('Post deleted');
     });
   });
+  container.querySelectorAll<HTMLButtonElement>('[data-share-post]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.sharePost;
+      const post = postsList.find((p) => p.id === id);
+      if (!post) return;
+      const postUrl = buildDeepLinkUrl('post', post.id);
+      const snippet = (post.text || `Post by @${post.authorUsername}`).slice(0, 110);
+      void shareOrCopyDeepLink(
+        postUrl,
+        `${post.authorName} on Bitacorner`,
+        `${snippet} — @${post.authorUsername} on Bitacorner`
+      );
+    });
+  });
   container.querySelectorAll<HTMLButtonElement>('[data-save-post-task]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.savePostTask;
@@ -3395,6 +3577,7 @@ function bindPostCardActions(container: HTMLElement): void {
     const bannerEl = frame.querySelector<HTMLElement>('.video-status-banner');
     const baseUrl = frame.dataset.videoUrl || '';
     const videoId = frame.dataset.videoId || '';
+    const driveFileId = frame.dataset.videoDriveId || undefined;
     if (!videoEl || !bannerEl || !baseUrl) return;
 
     let stallTimer: number | null = null;
@@ -3442,9 +3625,15 @@ function bindPostCardActions(container: HTMLElement): void {
     videoEl.addEventListener('seeking', () => {
       videoEl.dataset.videoEngaged = '1';
     });
+    let lastWaitingTime = -1;
     videoEl.addEventListener('playing', hideBanner);
     videoEl.addEventListener('canplay', () => {
       if (!handlingError) hideBanner();
+    });
+    videoEl.addEventListener('timeupdate', () => {
+      if (!handlingError && !bannerEl.hidden && !videoEl.paused && videoEl.readyState >= 3) {
+        hideBanner();
+      }
     });
     videoEl.addEventListener('ended', () => {
       videoEl.dataset.videoEngaged = '0';
@@ -3454,15 +3643,20 @@ function bindPostCardActions(container: HTMLElement): void {
     const onSlowBuffer = () => {
       clearStallTimer();
       if (videoEl.paused || videoEl.ended) return;
+      lastWaitingTime = videoEl.currentTime;
       stallTimer = window.setTimeout(() => {
-        if (!videoEl.paused && !videoEl.ended && videoEl.readyState < 3) {
+        if (
+          !videoEl.paused &&
+          !videoEl.ended &&
+          videoEl.readyState < 3 &&
+          Math.abs(videoEl.currentTime - lastWaitingTime) < 0.05
+        ) {
           void warmBackendHealth();
-          showBanner('Buffering or waking video server...', true);
+          showBanner('Slow connection — still loading video...', true);
         }
-      }, 3500);
+      }, 6000);
     };
     videoEl.addEventListener('waiting', onSlowBuffer);
-    videoEl.addEventListener('stalled', onSlowBuffer);
 
     videoEl.addEventListener('error', () => {
       if (handlingError) return;
@@ -3471,7 +3665,7 @@ function bindPostCardActions(container: HTMLElement): void {
       void (async () => {
         try {
           const mediaErrorCode = videoEl.error?.code;
-          const info = videoId ? await fetchServerVideoInfo(videoId) : undefined;
+          const info = videoId ? await fetchServerVideoInfo(videoId, driveFileId) : undefined;
           const attempt = Number(videoEl.dataset.retryAttempt || '0');
           if (attempt === 0 && info?.exists !== false && info?.httpStatus !== 404) {
             videoEl.dataset.retryAttempt = '1';
@@ -4045,7 +4239,7 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
             <button type="button" class="more" id="post-video-remove-btn" style="color:#c93b3b;font-size:12px;flex:none">${escapeHtml(t('removeVideoBtn'))}</button>
           </div>
           <div class="video-post-frame" style="margin-top:6px">
-            <video class="video-post-player" style="max-height:240px" controls muted playsinline preload="metadata" src="${escapeHtml(selectedPreviewUrl)}"></video>
+            <video class="video-post-player" style="max-height:240px" controls muted playsinline preload="metadata"${isValidMediaImageUrl(probed.posterDataUrl) ? ` poster="${escapeHtml(probed.posterDataUrl)}"` : ''} src="${escapeHtml(selectedPreviewUrl)}"></video>
           </div>`;
         document.getElementById('post-video-remove-btn')?.addEventListener('click', () => clearSelectedVideo(true));
       }
@@ -4120,6 +4314,8 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
           videoMime: uploaded.mimeType,
           videoSize: uploaded.size,
           videoDurationSec: uploaded.durationSec,
+          videoPosterDataUrl: selectedVideo.posterDataUrl,
+          videoDriveFileId: uploaded.driveFileId,
         });
         input.value = '';
         clearSelectedVideo();
@@ -5737,7 +5933,12 @@ async function renderAccount(
         <div class="account-row" id="row-notif-ann"><span class="label">${escapeHtml(t('notifAnnouncements'))}</span><input class="availability" type="checkbox" ${notifSettings?.announcements !== false ? 'checked' : ''} aria-label="Announcements"></div>
         <div class="account-row" id="row-notif-pm"><span class="label">${escapeHtml(t('notifPrivate'))}</span><input class="availability" type="checkbox" ${notifSettings?.privateMessages !== false ? 'checked' : ''} aria-label="Private messages"></div>
         <div class="account-row" id="row-notif-grp"><span class="label">${escapeHtml(t('notifGroup'))}</span><input class="availability" type="checkbox" ${notifSettings?.groupAlerts !== false ? 'checked' : ''} aria-label="Group alerts"></div>
-        <div class="account-row no-border" id="row-notif-browser"><span class="label">Browser push alerts</span><span class="value">${escapeHtml(browserPerm)}</span><span class="arrow">›</span></div>
+        <div class="account-row ${browserPerm === 'granted' ? '' : 'no-border'}" id="row-notif-browser"><span class="label">Background phone push</span><span class="value" id="row-notif-browser-status">${escapeHtml(browserPerm === 'granted' ? 'Checking push...' : browserPerm)}</span><span class="arrow">›</span></div>
+        ${
+          browserPerm === 'granted' && currentUser
+            ? `<div class="account-row no-border" id="row-notif-test"><span class="linkval">Send test push alert</span><span><b>Test</b> <span class="arrow">›</span></span></div>`
+            : ''
+        }
       </section>
       <section class="settings-group">
         <h4>STORAGE & LANGUAGE</h4>
@@ -5776,6 +5977,18 @@ async function renderAccount(
         else if (st.connected) el.textContent = 'Connected';
         else if (st.configured) el.textContent = 'Ready';
         else el.textContent = 'Setup Incomplete';
+      });
+    }
+
+    if (browserPerm === 'granted') {
+      void getBackgroundPushActive().then((active) => {
+        const el = document.getElementById('row-notif-browser-status');
+        if (!el) return;
+        el.textContent = active
+          ? 'Active (Background)'
+          : isWebPushSupported()
+          ? 'Tap to finish background setup'
+          : 'Browser only';
       });
     }
 
@@ -5858,16 +6071,58 @@ async function renderAccount(
         toast(t('notifDeniedHint'));
         return;
       }
-      const perm = await requestBrowserNotificationPermission();
-      await renderAccount('Settings');
+      const perm = currentPerm === 'granted' ? 'granted' : await requestBrowserNotificationPermission();
       if (perm === 'granted') {
-        toast('Browser alerts enabled');
+        const pushRes = await subscribeToBackgroundPush();
+        await renderAccount('Settings');
+        if (pushRes.ok) {
+          toast('Background phone push notifications active!');
+        } else {
+          toast(pushRes.reason || 'Browser alerts enabled');
+        }
       } else if (perm === 'denied') {
+        await renderAccount('Settings');
         toast(t('notifDeniedHint'));
       } else if (perm === 'unsupported') {
+        await renderAccount('Settings');
         toast(t('notifUnsupportedHint'));
       } else {
+        await renderAccount('Settings');
         toast(`Permission: ${perm}`);
+      }
+    });
+
+    document.getElementById('row-notif-test')?.addEventListener('click', async () => {
+      if (!currentUser) return;
+      const sync = await subscribeToBackgroundPush();
+      if (!sync.ok) {
+        toast(sync.reason || 'Could not verify push subscription');
+        return;
+      }
+      try {
+        const token = await currentUser.getIdToken();
+        const res = await fetch(apiUrl('/api/push/dispatch'), {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            recipientUid: currentUser.uid,
+            title: 'Bitacorner Test Alert',
+            body: 'Background push alerts are working on this device!',
+            url: '/?tab=Account',
+            tag: 'bitacorner-test',
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { sent?: number; error?: string };
+        if (res.ok && (data.sent ?? 0) > 0) {
+          toast('Test push notification sent!');
+        } else {
+          toast(data.error || 'No push devices reached yet.');
+        }
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Test push failed');
       }
     });
 
@@ -5910,6 +6165,7 @@ async function renderAccount(
         ${
           currentUser
             ? `<button class="btn" id="profile-edit-photo-btn">${escapeHtml(getMemberPhotoUrl(currentUser.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</button>
+               <button class="btn" id="profile-share-btn">Share Profile</button>
                <button class="btn" id="profile-invite-btn">${escapeHtml(t('inviteFriends'))}</button>
                <button class="btn" id="profile-edit-bio-btn">Edit Bio</button>
                <button class="btn" id="profile-workspace-btn">Workspace</button>
@@ -5947,6 +6203,14 @@ async function renderAccount(
   });
   document.getElementById('profile-avatar-btn')?.addEventListener('click', () => openProfilePhotoModal());
   document.getElementById('profile-edit-photo-btn')?.addEventListener('click', () => openProfilePhotoModal());
+  document.getElementById('profile-share-btn')?.addEventListener('click', () => {
+    const profileUrl = buildDeepLinkUrl('u', username);
+    void shareOrCopyDeepLink(
+      profileUrl,
+      `${name} on Bitacorner`,
+      `Connect with ${name} (@${username}) on Bitacorner`
+    );
+  });
   document.getElementById('profile-invite-btn')?.addEventListener('click', () => openInviteFriendsModal());
   document.getElementById('profile-edit-bio-btn')?.addEventListener('click', () => openDetailEditor('bio'));
   document.getElementById('profile-workspace-btn')?.addEventListener('click', () => void renderAccount('Workspace'));
@@ -6373,12 +6637,17 @@ onAuthStateChanged(auth, async (user) => {
       console.error(error);
       toast('Error loading profile from Firestore');
     }
+    if (getBrowserNotificationPermission() === 'granted') {
+      void subscribeToBackgroundPush();
+    }
     syncTabHighlight(activeTab);
     renderTopbar();
     await renderCurrentView();
     const openedInvite = await handlePendingInviteIfNeeded();
+    const openedDeepLink = !openedInvite && (await handlePendingDeepLinksIfNeeded());
     if (
       !openedInvite &&
+      !openedDeepLink &&
       currentUser &&
       publicProfile &&
       !publicProfile.category &&

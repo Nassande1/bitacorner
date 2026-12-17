@@ -15,7 +15,8 @@ ENV NODE_ENV=production
 ENV PORT=8080
 ENV VIDEO_STORAGE_DIR=/tmp/bitacorner-videos
 ENV GDRIVE_STORAGE_DIR=/tmp/bitacorner-gdrive-store
-RUN mkdir -p /tmp/bitacorner-videos /tmp/bitacorner-gdrive-store && chmod -R 777 /tmp/bitacorner-videos /tmp/bitacorner-gdrive-store
+ENV PUSH_STORAGE_DIR=/tmp/bitacorner-push-store
+RUN mkdir -p /tmp/bitacorner-videos /tmp/bitacorner-gdrive-store /tmp/bitacorner-push-store && chmod -R 777 /tmp/bitacorner-videos /tmp/bitacorner-gdrive-store /tmp/bitacorner-push-store
 
 EXPOSE 8080
 

@@ -51,6 +51,7 @@ export interface VideoMetadata {
   durationSec: number;
   complete: boolean;
   createdAtMs: number;
+  driveFileId?: string;
 }
 
 const DEFAULT_VIDEO_STORAGE_ROOT = path.resolve(path.join(os.tmpdir(), 'bitacorner-videos'));
@@ -327,6 +328,14 @@ export async function finalizeVideoUpload(input: {
   } catch {
     // Ignore
   }
+  return meta;
+}
+
+export function setVideoDriveFileId(videoId: string, driveFileId: string): VideoMetadata | null {
+  const meta = getVideoMetaById(videoId);
+  if (!meta) return null;
+  meta.driveFileId = driveFileId;
+  writeMetaSync(meta);
   return meta;
 }
 

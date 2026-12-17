@@ -77,6 +77,8 @@
         "videoMime": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^video/[a-zA-Z0-9.+_-]+$" },
         "videoSize": { "type": "integer", "minimum": 1, "maximum": 4294967296 },
         "videoDurationSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+        "videoPosterDataUrl": { "type": "string", "minLength": 20, "maxLength": 260000, "pattern": "^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$" },
+        "videoDriveFileId": { "type": "string", "minLength": 10, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "imageDataUrl": { "type": "string", "minLength": 20, "maxLength": 260000, "pattern": "^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

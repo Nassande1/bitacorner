@@ -269,3 +269,137 @@ export async function upsertJsonBackupInGoogleDrive(params: {
     modifiedTime: uploaded.modifiedTime || new Date().toISOString(),
   };
 }
+
+export async function uploadVideoFileToGoogleDrive(params: {
+  accessToken: string;
+  folderName: string;
+  fileName: string;
+  mimeType: string;
+  filePath: string;
+  totalBytes: number;
+}): Promise<{ fileId: string; name: string }> {
+  const fsModule = await import('node:fs');
+  const folderId = await ensureAppFolderId(params.accessToken, params.folderName);
+
+  const initRes = await fetch(
+    `${GOOGLE_DRIVE_UPLOAD_ENDPOINT}?uploadType=resumable&fields=id,name`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': params.mimeType,
+        'X-Upload-Content-Length': String(params.totalBytes),
+      },
+      body: JSON.stringify({
+        name: params.fileName,
+        mimeType: params.mimeType,
+        parents: [folderId],
+      }),
+    }
+  );
+  if (!initRes.ok) {
+    throw new Error(`Google Drive video upload init failed (HTTP ${initRes.status})`);
+  }
+  const sessionUrl = initRes.headers.get('location');
+  if (!sessionUrl) {
+    throw new Error('Google Drive did not return a resumable upload URL');
+  }
+
+  const chunkSize = 8 * 1024 * 1024; // 8 MB chunks (must be multiple of 256 KB for Drive)
+  const fh = await fsModule.promises.open(params.filePath, 'r');
+  try {
+    let offset = 0;
+    while (offset < params.totalBytes) {
+      const length = Math.min(chunkSize, params.totalBytes - offset);
+      const buffer = Buffer.allocUnsafe(length);
+      const { bytesRead } = await fh.read(buffer, 0, length, offset);
+      if (bytesRead <= 0) {
+        throw new Error('Unexpected EOF reading video file for Google Drive archive');
+      }
+      const slice = bytesRead === length ? buffer : buffer.subarray(0, bytesRead);
+      const endByte = offset + bytesRead - 1;
+
+      const putRes = await fetch(sessionUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': params.mimeType,
+          'Content-Length': String(bytesRead),
+          'Content-Range': `bytes ${offset}-${endByte}/${params.totalBytes}`,
+        },
+        body: slice,
+      });
+
+      if (putRes.status === 308) {
+        offset += bytesRead;
+        continue;
+      }
+      if (!putRes.ok) {
+        throw new Error(`Google Drive video chunk failed (HTTP ${putRes.status})`);
+      }
+      const uploaded = (await putRes.json()) as { id?: string; name?: string };
+      if (!uploaded.id) {
+        throw new Error('Google Drive upload completed without file ID');
+      }
+      return {
+        fileId: uploaded.id,
+        name: uploaded.name || params.fileName,
+      };
+    }
+  } finally {
+    await fh.close();
+  }
+
+  throw new Error('Google Drive video upload did not complete');
+}
+
+export async function getGoogleDriveVideoMeta(
+  accessToken: string,
+  driveFileId: string
+): Promise<{
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+} | null> {
+  const url = `${GOOGLE_DRIVE_FILES_ENDPOINT}/${encodeURIComponent(driveFileId)}?fields=id,name,mimeType,size,trashed`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    id?: string;
+    name?: string;
+    mimeType?: string;
+    size?: string | number;
+    trashed?: boolean;
+  };
+  if (data.trashed || !data.id || !data.mimeType || !data.mimeType.startsWith('video/')) {
+    return null;
+  }
+  const size = Number(data.size || 0);
+  if (!Number.isFinite(size) || size <= 0) return null;
+  return {
+    id: data.id,
+    name: data.name || 'video.mp4',
+    mimeType: data.mimeType,
+    size,
+  };
+}
+
+export async function fetchGoogleDriveMediaResponse(
+  accessToken: string,
+  driveFileId: string,
+  rangeHeader?: string
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+  };
+  if (rangeHeader) {
+    headers['Range'] = rangeHeader;
+  }
+  return fetch(`${GOOGLE_DRIVE_FILES_ENDPOINT}/${encodeURIComponent(driveFileId)}?alt=media`, {
+    method: 'GET',
+    headers,
+  });
+}

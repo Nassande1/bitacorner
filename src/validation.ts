@@ -30,6 +30,7 @@ export const VIDEO_MAX_DURATION_SEC = 60 * 60; // 60 minutes TikTok max
 export const VIDEO_URL_MAX = 2048;
 export const VIDEO_URL_REGEX = /^(\/api\/videos\/[a-zA-Z0-9_\-]+\/stream|https:\/\/.+)$/;
 export const VIDEO_MIME_REGEX = /^video\/[a-zA-Z0-9.+_-]+$/;
+export const VIDEO_DRIVE_FILE_ID_REGEX = /^[a-zA-Z0-9_\-]{10,128}$/;
 
 export function sanitizeName(raw: string | null | undefined): string {
   const trimmed = (raw ?? '').trim().slice(0, NAME_MAX);

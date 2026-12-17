@@ -50,6 +50,7 @@ import {
   POST_MAX,
   PRICE_LABEL_MAX,
   REQUEST_MESSAGE_MAX,
+  VIDEO_DRIVE_FILE_ID_REGEX,
   VIDEO_MAX_BYTES,
   VIDEO_MAX_DURATION_SEC,
   VIDEO_MIME_REGEX,
@@ -110,6 +111,8 @@ export interface PostVideoAttachment {
   videoMime: string;
   videoSize: number;
   videoDurationSec: number;
+  videoPosterDataUrl?: string;
+  videoDriveFileId?: string;
 }
 
 export interface PostRecord {
@@ -123,6 +126,8 @@ export interface PostRecord {
   videoMime?: string;
   videoSize?: number;
   videoDurationSec?: number;
+  videoPosterDataUrl?: string;
+  videoDriveFileId?: string;
   imageDataUrl?: string;
   createdAt?: { seconds?: number };
   updatedAt?: { seconds?: number };
@@ -1149,6 +1154,14 @@ export async function createPost(
     }
     const cleanDur = Math.max(0, Math.min(VIDEO_MAX_DURATION_SEC, Math.round(video.videoDurationSec)));
     payload.videoDurationSec = cleanDur;
+    const cleanPoster = (video.videoPosterDataUrl ?? '').trim();
+    if (isValidMediaImageUrl(cleanPoster)) {
+      payload.videoPosterDataUrl = cleanPoster;
+    }
+    const cleanDriveId = (video.videoDriveFileId ?? '').trim();
+    if (VIDEO_DRIVE_FILE_ID_REGEX.test(cleanDriveId)) {
+      payload.videoDriveFileId = cleanDriveId;
+    }
   } else if (hasImage) {
     payload.imageDataUrl = cleanImage;
   }
@@ -1683,6 +1696,47 @@ export async function sendChatMessage(
   }
 }
 
+function resolvePushTargetUrl(
+  type: 'follow' | 'request' | 'message' | 'group_message' | 'invite' | 'like' | 'comment',
+  actorUsername: string
+): string {
+  if (type === 'message' || type === 'group_message') return '/?tab=Chat';
+  if (type === 'request') return '/?tab=Requests';
+  if (type === 'like' || type === 'comment') return '/?tab=Timeline';
+  if ((type === 'follow' || type === 'invite') && actorUsername) {
+    return `/?u=${encodeURIComponent(actorUsername)}`;
+  }
+  return '/';
+}
+
+async function dispatchBackgroundPushBestEffort(input: {
+  recipientUid: string;
+  actorUsername: string;
+  type: 'follow' | 'request' | 'message' | 'group_message' | 'invite' | 'like' | 'comment';
+  text: string;
+}): Promise<void> {
+  if (typeof fetch !== 'function' || !auth.currentUser) return;
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    await fetch(apiUrl('/api/push/dispatch'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        recipientUid: input.recipientUid,
+        title: 'Bitacorner',
+        body: input.text.slice(0, 200),
+        url: resolvePushTargetUrl(input.type, input.actorUsername),
+        tag: `bc_${input.type}`,
+      }),
+    });
+  } catch {
+    // Non-fatal best-effort push delivery
+  }
+}
+
 export async function createNotification(input: {
   recipientUid: string;
   actorUid: string;
@@ -1701,6 +1755,7 @@ export async function createNotification(input: {
       read: false,
       createdAt: serverTimestamp(),
     });
+    void dispatchBackgroundPushBestEffort(input);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'notifications');
   }

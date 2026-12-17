@@ -136,7 +136,7 @@ service cloud.firestore {
     // Validation Blueprint: Post (/posts/{postId})
     function isValidPost(data) {
       return data.keys().hasAll(['authorUid', 'authorName', 'authorUsername', 'text', 'visibility', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['authorUid', 'authorName', 'authorUsername', 'text', 'visibility', 'videoUrl', 'videoMime', 'videoSize', 'videoDurationSec', 'imageDataUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorUid', 'authorName', 'authorUsername', 'text', 'visibility', 'videoUrl', 'videoMime', 'videoSize', 'videoDurationSec', 'videoPosterDataUrl', 'videoDriveFileId', 'imageDataUrl', 'createdAt', 'updatedAt'])
         && isValidId(data.authorUid)
         && data.authorUid == request.auth.uid
         && isValidDisplayName(data.authorName)
@@ -148,6 +148,8 @@ service cloud.firestore {
         && (!('videoMime' in data) || (data.videoMime is string && data.videoMime.size() >= 6 && data.videoMime.size() <= 80 && data.videoMime.matches('^video/[a-zA-Z0-9.+_-]+$')))
         && (!('videoSize' in data) || (data.videoSize is int && data.videoSize >= 1 && data.videoSize <= 4294967296))
         && (!('videoDurationSec' in data) || (data.videoDurationSec is int && data.videoDurationSec >= 0 && data.videoDurationSec <= 3600))
+        && (!('videoPosterDataUrl' in data) || isValidMediaImageUrl(data.videoPosterDataUrl))
+        && (!('videoDriveFileId' in data) || (data.videoDriveFileId is string && data.videoDriveFileId.size() >= 10 && data.videoDriveFileId.size() <= 128 && data.videoDriveFileId.matches('^[a-zA-Z0-9_\\-]+$')))
         && (!('imageDataUrl' in data) || isValidMediaImageUrl(data.imageDataUrl))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
