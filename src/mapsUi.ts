@@ -21,11 +21,11 @@ export async function renderMapsExplorer(ctx: MapsUiContext): Promise<void> {
   resetMapsStateOnUnmount();
 
   ctx.container.innerHTML = `
-    <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 14px">
+    <div class="subpage-header">
       <button class="icon-btn" id="maps-back-btn" aria-label="Back">←</button>
-      <div style="flex:1">
+      <div class="subpage-header-title">
         <b>${esc(ctx.titleLabel)}</b>
-        <div style="font-size:11px;color:#718078">Search meetup spots & places powered by Google Maps</div>
+        <small>Search meetup spots & places powered by Google Maps</small>
       </div>
     </div>
     <div style="padding:14px 0">

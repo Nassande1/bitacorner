@@ -2972,7 +2972,18 @@ function renderSearch(queryText = ''): void {
         </div>`;
     } else {
       const selectableCats = CATEGORIES.filter((c) => c !== 'Following Activity');
+      const chipCats = selectableCats.filter((cat) => visible.some((p) => p.category === cat)).slice(0, 6);
       html += `
+        <div class="cat-quick-bar" role="region" aria-label="Quick category filters">
+          <button type="button" class="cat-chip-btn ${!activeSearchFilterMode ? 'active' : ''}" data-chip-filter="">All (${visible.length})</button>
+          <button type="button" class="cat-chip-btn ${activeSearchFilterMode === 'following' ? 'active' : ''}" data-chip-filter="__FOLLOWING__">Following</button>
+          ${chipCats
+            .map(
+              (cat) =>
+                `<button type="button" class="cat-chip-btn ${activeSearchFilterMode === 'category' && activeCategoryFilter === cat ? 'active' : ''}" data-chip-filter="${escapeHtml(cat)}">${escapeHtml(cat)}</button>`
+            )
+            .join('')}
+        </div>
         <div class="cat-filter-bar">
           <select id="search-cat-select" aria-label="${escapeHtml(t('primaryCategory'))}">
             <option value="">${escapeHtml(t('allCategories'))}</option>
@@ -3062,6 +3073,24 @@ function renderSearch(queryText = ''): void {
   document.getElementById('member-category-btn')?.addEventListener('click', () => {
     openPrimaryCategoryOnboardingModal(false);
   });
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-chip-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.chipFilter ?? '';
+      if (!val) {
+        activeSearchFilterMode = '';
+        activeCategoryFilter = '';
+      } else if (val === '__FOLLOWING__') {
+        activeSearchFilterMode = 'following';
+        activeCategoryFilter = '';
+      } else {
+        activeSearchFilterMode = 'category';
+        activeCategoryFilter = val;
+      }
+      searchInputEl.value = '';
+      renderSearch('');
+    });
+  });
+
   document.getElementById('search-cat-select')?.addEventListener('change', (e) => {
     const val = (e.target as HTMLSelectElement).value;
     if (val) {
@@ -4482,28 +4511,28 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     const peerProfile = getChatPeerProfile(chat);
 
     contentEl.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #edf0ee;padding:6px 0 14px;margin-bottom:10px;gap:8px">
-        <div style="display:flex;align-items:center;gap:12px;min-width:0">
+      <div class="chat-thread-header">
+        <div class="chat-thread-peer">
           <button class="icon-btn" id="chat-back-btn" aria-label="Back to messages">←</button>
-          <span class="avatar-large" style="width:38px;height:38px;border-radius:50%;font-size:14px;flex:none">${chat.isGroup ? 'G' : avatarHtml(displayTitle, getMemberPhotoUrl(peerProfile?.uid, peerProfile?.photoUrl))}</span>
+          <span class="avatar-large" style="width:40px;height:40px;border-radius:50%;font-size:14px;flex:none">${chat.isGroup ? 'G' : avatarHtml(displayTitle, getMemberPhotoUrl(peerProfile?.uid, peerProfile?.photoUrl))}</span>
           <div style="min-width:0">
             ${
               chat.isGroup
                 ? `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
-                    <b>${escapeHtml(displayTitle)}</b>
-                    <div style="font-size:11px;color:#397bd1;font-weight:700">${chat.participantIds.length} members · View ›</div>
+                    <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
+                    <div style="font-size:11px;color:var(--blue);font-weight:600">${chat.participantIds.length} members · View ›</div>
                    </button>`
                 : `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
-                    <b>${escapeHtml(displayTitle)}</b>
+                    <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
                     <div id="chat-peer-status" style="margin-top:2px">${renderPresenceHtml(peerProfile)}</div>
                    </button>`
             }
           </div>
         </div>
-        <div style="display:flex;gap:6px;flex:none;flex-wrap:wrap;justify-content:flex-end">
-          <button type="button" class="btn" id="chat-create-meet-btn" style="padding:6px 9px;font-size:11px">+ Meet</button>
-          <button type="button" class="btn" id="chat-share-place-btn" style="padding:6px 9px;font-size:11px">+ Place</button>
-          <button type="button" class="btn" id="chat-share-drive-btn" style="padding:6px 9px;font-size:11px">+ Drive</button>
+        <div class="chat-thread-actions">
+          <button type="button" class="btn btn-compact" id="chat-create-meet-btn">+ Meet</button>
+          <button type="button" class="btn btn-compact" id="chat-share-place-btn">+ Place</button>
+          <button type="button" class="btn btn-compact" id="chat-share-drive-btn">+ Drive</button>
         </div>
       </div>
       <div id="chat-messages-box" class="chat-thread">
@@ -4892,10 +4921,10 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     });
 
   contentEl.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin:2px 0 18px">
-      <h2 style="font-size:19px;margin:0">${escapeHtml(t('messagesTitle'))}</h2>
+    <div class="section-head">
+      <h2>${escapeHtml(t('messagesTitle'))}</h2>
       <div style="display:flex;align-items:center;gap:8px">
-        <button class="btn" id="new-group-btn">+ ${escapeHtml(t('newGroup'))}</button>
+        <button class="btn btn-compact" id="new-group-btn">+ ${escapeHtml(t('newGroup'))}</button>
         <button class="icon-btn" id="messages-refresh" aria-label="Refresh">
           <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         </button>
@@ -4903,7 +4932,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     </div>
     ${
       filtered.length
-        ? filtered
+        ? `<div class="chat-list-stack">${filtered
             .map((c) => {
               const title = getChatDisplayTitle(c);
               const peer = getChatPeerProfile(c);
@@ -4918,22 +4947,25 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
                   ? renderPreviewTickHtml(getMessageDeliveryStatus(latestMsg, c.id))
                   : '';
               return `
-                <button class="chat-item-btn" data-chat-id="${escapeHtml(c.id)}" style="width:100%;border:0;background:white;text-align:left;padding:14px 0;display:flex;align-items:center;gap:14px;border-bottom:1px solid #f1f2f1;cursor:pointer">
-                  <span class="avatar-large" style="width:54px;height:54px;border-radius:50%;font-size:18px">${c.isGroup ? 'G' : avatarHtml(title, getMemberPhotoUrl(peer?.uid, peer?.photoUrl))}</span>
-                  <span style="flex:1;min-width:0">
-                    <b>${escapeHtml(title)}</b> ${c.isGroup ? '<span class="price">Group</span>' : renderPresenceHtml(peer)}
-                    <br><span style="font-size:12px;color:${unreadCount > 0 ? '#17211e' : '#66736c'};font-weight:${unreadCount > 0 ? '700' : '400'}">${previewTickHtml}${escapeHtml(c.lastMessage || 'Start chatting')}</span>
+                <button class="chat-row-card ${unreadCount > 0 ? 'has-unread' : ''}" data-chat-id="${escapeHtml(c.id)}">
+                  <span class="avatar-large" style="width:50px;height:50px;border-radius:50%;font-size:17px">${c.isGroup ? 'G' : avatarHtml(title, getMemberPhotoUrl(peer?.uid, peer?.photoUrl))}</span>
+                  <span class="chat-row-main">
+                    <span class="chat-row-top">
+                      <span class="chat-row-title">${escapeHtml(title)}</span>
+                      ${c.isGroup ? '<span class="chat-count-pill">Group</span>' : renderPresenceHtml(peer)}
+                    </span>
+                    <div class="chat-row-preview">${previewTickHtml}${escapeHtml(c.lastMessage || 'Start chatting')}</div>
                   </span>
-                  <span style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:none">
-                    <small style="color:#8b958f">${escapeHtml(formatTime(c.updatedAt))}</small>
-                    <span style="display:flex;align-items:center;gap:5px">
+                  <span class="chat-row-meta">
+                    <small class="chat-row-time">${escapeHtml(formatTime(c.updatedAt))}</small>
+                    <span style="display:flex;align-items:center;gap:6px">
                       ${unreadCount > 0 ? `<span class="chat-unread-badge">${unreadCount}</span>` : ''}
                       ${totalMessages > 0 ? `<span class="chat-count-pill">${totalMessages}</span>` : ''}
                     </span>
                   </span>
                 </button>`;
             })
-            .join('')
+            .join('')}</div>`
         : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></div><h2>No conversations yet</h2><p>${currentUser ? 'Start a 1-on-1 chat from Search or create a Group Chat above.' : 'Sign in with Google to view and send messages.'}</p></div>`
     }`;
 
@@ -4957,15 +4989,19 @@ function renderWallet(which: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw
   activeWalletSubtab = which;
   if (which === 'Withdraw') {
     contentEl.innerHTML = `
-      <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 16px">
-        <button class="icon-btn" id="wallet-back">←</button><b>USDT Withdrawal</b>
+      <div class="subpage-header">
+        <button class="icon-btn" id="wallet-back" aria-label="Back">←</button>
+        <div class="subpage-header-title">
+          <b>USDT Withdrawal</b>
+          <small>Available balance: $0.00</small>
+        </div>
       </div>
-      <form class="withdraw-card" id="withdraw-form">
-        <label style="display:flex;align-items:center;gap:10px;background:#fafbfa;border:1px solid #e2e7e4;border-radius:13px;padding:15px;color:#327be8;font-weight:700">
-          <span style="background:#38aa85;color:#fff;border-radius:50%;padding:3px 7px">₮</span> USDT (TRC-20)
+      <form class="withdraw-card ws-card" id="withdraw-form" style="padding:20px">
+        <label style="display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;color:var(--blue);font-weight:700">
+          <span style="background:var(--emerald);color:#fff;border-radius:50%;width:26px;height:26px;display:inline-grid;place-items:center">₮</span> USDT (TRC-20)
         </label>
         <input type="number" min="0" step="any" placeholder="Amount to Withdraw (USDT)" aria-label="Amount to Withdraw (USDT)">
-        <input type="text" placeholder="USDT (TRC-20) Wallet Address" aria-label="USDT wallet address" style="margin-top:16px">
+        <input type="text" placeholder="USDT (TRC-20) Wallet Address" aria-label="USDT wallet address" style="margin-top:14px">
         <button class="btn primary" type="submit">Withdraw</button>
         <p class="subnote">Payouts require an active Premium balance. Your current available balance is $0.00.</p>
       </form>`;
@@ -4979,10 +5015,19 @@ function renderWallet(which: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw
 
   if (which === 'Earnings') {
     contentEl.innerHTML = `
-      <button class="icon-btn" id="wallet-back">←</button>
-      <h2 style="font-size:18px;margin:25px 0 18px">Earnings</h2>
-      <div style="color:#9aa39e;font-weight:650">All time</div>
-      <div class="wallet-balance">$0.00</div>`;
+      <div class="subpage-header">
+        <button class="icon-btn" id="wallet-back" aria-label="Back">←</button>
+        <div class="subpage-header-title">
+          <b>Earnings</b>
+          <small>All-time creator & session revenue</small>
+        </div>
+      </div>
+      <div class="wallet-hero-card">
+        <div>
+          <div class="wallet-hero-label">All Time Earnings</div>
+          <div class="wallet-balance">$0.00</div>
+        </div>
+      </div>`;
     document.getElementById('wallet-back')?.addEventListener('click', () => renderWallet('Transactions'));
     return;
   }
@@ -5020,46 +5065,42 @@ function renderRequestCardHtml(r: ChatRequestRecord, direction: 'Incoming' | 'Ou
   const isNewReq =
     (direction === 'Incoming' && r.status === 'pending') ||
     (direction === 'Outgoing' && r.status !== 'pending' && reqSec > reqsVisitPrevSec);
-  const statusColor =
-    r.status === 'accepted'
-      ? 'color:#087c58;background:#e8f8f2'
-      : r.status === 'declined'
-      ? 'color:#b43232;background:#fdecec'
-      : 'color:#8a5a00;background:#fff7e0';
+  const statusClass =
+    r.status === 'accepted' ? 'accepted' : r.status === 'declined' ? 'declined' : 'pending';
 
   return `
-    <div class="request-card" style="${isNewReq ? 'background:#f4fbf8;border-color:#90d9bc' : ''}">
+    <div class="request-card ${isNewReq ? 'is-new' : ''}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
         <div>
           <b>${escapeHtml(peerName)} <span class="handle-short">@${escapeHtml(peerUser)}</span></b>
-          <div style="margin-top:3px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span class="price">${escapeHtml(direction === 'Incoming' ? t('incoming') : t('outgoing'))}</span>
+          <div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="chat-count-pill">${escapeHtml(direction === 'Incoming' ? t('incoming') : t('outgoing'))}</span>
             ${peerProfile ? renderPresenceHtml(peerProfile) : ''}
           </div>
         </div>
         <span style="display:flex;align-items:center;gap:6px">
           ${isNewReq ? '<span class="chat-unread-badge" style="height:18px;font-size:10px;padding:0 7px">New</span>' : ''}
-          <span class="price" style="${statusColor}">${escapeHtml(r.status)}</span>
+          <span class="status-label ${statusClass}">${escapeHtml(r.status)}</span>
         </span>
       </div>
-      <p style="font-size:13px;margin:10px 0 6px">${escapeHtml(r.message)}</p>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
-        <small style="color:#8b958f">${escapeHtml(formatTime(r.createdAt))}</small>
+      <p style="font-size:13px;color:var(--ink-secondary);margin:10px 0 6px;line-height:1.45">${escapeHtml(r.message)}</p>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px solid var(--line-soft)">
+        <small style="color:var(--muted)">${escapeHtml(formatTime(r.createdAt))}</small>
         <div style="display:flex;gap:8px">
           ${
             direction === 'Incoming' && r.status === 'pending'
-              ? `<button class="btn primary" data-req-accept="${escapeHtml(r.id)}">Accept</button>
-                 <button class="btn" data-req-decline="${escapeHtml(r.id)}">Decline</button>`
+              ? `<button class="btn btn-compact primary" data-req-accept="${escapeHtml(r.id)}">Accept</button>
+                 <button class="btn btn-compact" data-req-decline="${escapeHtml(r.id)}">Decline</button>`
               : ''
           }
           ${
             direction === 'Outgoing' && r.status === 'pending'
-              ? `<button class="btn" data-req-cancel="${escapeHtml(r.id)}" style="color:#b43232;border-color:#e8c7c7">Cancel</button>`
+              ? `<button class="btn btn-compact" data-req-cancel="${escapeHtml(r.id)}" style="color:var(--danger);border-color:#e8c7c7">Cancel</button>`
               : ''
           }
           ${
             r.status === 'accepted'
-              ? `<button class="btn primary" data-req-open-chat="${escapeHtml(peerUid)}">Open Chat</button>`
+              ? `<button class="btn btn-compact primary" data-req-open-chat="${escapeHtml(peerUid)}">Open Chat</button>`
               : ''
           }
         </div>
@@ -5105,22 +5146,22 @@ async function renderRequests(
         </div>
         ${
           incomingItems.length
-            ? incomingItems.map((r) => renderRequestCardHtml(r, 'Incoming')).join('')
-            : `<p style="font-size:13px;color:#78847d;margin:6px 0 18px">No incoming requests</p>`
+            ? `<div class="requests-grid">${incomingItems.map((r) => renderRequestCardHtml(r, 'Incoming')).join('')}</div>`
+            : `<p style="font-size:13px;color:var(--muted);margin:6px 0 18px">No incoming requests</p>`
         }
-        <div class="section-head" style="margin-top:22px">
+        <div class="section-head" style="margin-top:24px">
           <h2>${escapeHtml(t('outgoing'))} (${outgoingItems.length})</h2>
         </div>
         ${
           outgoingItems.length
-            ? outgoingItems.map((r) => renderRequestCardHtml(r, 'Outgoing')).join('')
-            : `<p style="font-size:13px;color:#78847d;margin:6px 0 18px">No outgoing requests</p>`
+            ? `<div class="requests-grid">${outgoingItems.map((r) => renderRequestCardHtml(r, 'Outgoing')).join('')}</div>`
+            : `<p style="font-size:13px;color:var(--muted);margin:6px 0 18px">No outgoing requests</p>`
         }`;
     }
   } else {
     const list = which === 'Incoming' ? incomingItems : outgoingItems;
     bodyHtml = list.length
-      ? list.map((r) => renderRequestCardHtml(r, which)).join('')
+      ? `<div class="requests-grid">${list.map((r) => renderRequestCardHtml(r, which)).join('')}</div>`
       : `<div class="request-empty">No ${escapeHtml(which)} Requests</div>`;
   }
 
@@ -5429,9 +5470,12 @@ function openGDriveConfirmModal(params: {
 async function renderGoogleDrivePanel(): Promise<void> {
   if (!currentUser) {
     contentEl.innerHTML = `
-      <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 16px">
-        <button class="icon-btn" id="gdrive-back">←</button>
-        <b>${escapeHtml(t('gdriveLabel'))}</b>
+      <div class="subpage-header">
+        <button class="icon-btn" id="gdrive-back" aria-label="Back">←</button>
+        <div class="subpage-header-title">
+          <b>${escapeHtml(t('gdriveLabel'))}</b>
+          <small>Encrypted personal backup in Google Drive</small>
+        </div>
       </div>
       <div style="padding:18px 0">
         <div class="member">
@@ -5509,9 +5553,12 @@ async function renderGoogleDrivePanel(): Promise<void> {
     : '';
 
   contentEl.innerHTML = `
-    <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 16px">
-      <button class="icon-btn" id="gdrive-back">←</button>
-      <b>${escapeHtml(t('gdriveLabel'))}</b>
+    <div class="subpage-header">
+      <button class="icon-btn" id="gdrive-back" aria-label="Back">←</button>
+      <div class="subpage-header-title">
+        <b>${escapeHtml(t('gdriveLabel'))}</b>
+        <small>Backup profile, settings & posts using drive.file scope</small>
+      </div>
     </div>
     <div style="padding:18px 0">
       <div class="member">
@@ -5886,8 +5933,12 @@ async function renderAccount(
 
   if (which === 'Blocked') {
     contentEl.innerHTML = `
-      <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 16px">
-        <button class="icon-btn" id="blocked-back">←</button><b>${escapeHtml(t('blockedAccounts'))}</b>
+      <div class="subpage-header">
+        <button class="icon-btn" id="blocked-back" aria-label="Back">←</button>
+        <div class="subpage-header-title">
+          <b>${escapeHtml(t('blockedAccounts'))}</b>
+          <small>Manage members you have blocked</small>
+        </div>
       </div>
       ${
         blocksList.length
@@ -6170,44 +6221,55 @@ async function renderAccount(
       <button class="selected" id="acc-tab-profile">${escapeHtml(t('profileTab'))}</button>
       <button id="acc-tab-settings">${escapeHtml(t('settingsTab'))}</button>
     </div>
-    <div style="padding-top:22px">
-      <form id="profile-quick-post" style="display:flex;gap:8px;align-items:center">
-        <input id="profile-post-input" maxlength="${POST_MAX}" placeholder="${escapeHtml(t('postPlaceholder'))}" style="flex:1;background:#f3f4f3;border:0;border-radius:14px;padding:14px;color:var(--ink);font:inherit">
-        <button type="button" class="btn" id="profile-add-video-btn" style="flex:none;white-space:nowrap">+ ${escapeHtml(t('addVideoBtn'))}</button>
-      </form>
-      <h3 style="font-size:13px;color:#397bd1;margin:17px 0;cursor:pointer" id="profile-category-heading">${escapeHtml(publicProfile?.category || t('chooseCategoryTitle'))} · ${escapeHtml(privateProfile?.tier || 'Basic')} Member</h3>
-      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <section class="profile-hero-card">
+      <div class="profile-cover"></div>
+      <div class="profile-hero-body">
+        <div class="profile-hero-top">
+          ${
+            currentUser
+              ? `<button type="button" id="profile-avatar-btn" class="avatar-btn" aria-label="${escapeHtml(t('profilePhoto'))}"><div class="profile-hero-avatar">${avatarHtml(name, getMemberPhotoUrl(currentUser.uid, publicProfile?.photoUrl))}</div></button>`
+              : `<div class="profile-hero-avatar">${avatarHtml(null)}</div>`
+          }
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${
+              currentUser
+                ? `<button class="btn btn-compact" id="profile-edit-photo-btn">${escapeHtml(getMemberPhotoUrl(currentUser.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</button>
+                   <button class="btn btn-compact" id="profile-share-btn">Share Profile</button>
+                   <button class="btn btn-compact primary" id="profile-edit-settings-btn">${escapeHtml(t('settingsTab'))}</button>`
+                : `<button class="btn primary" id="profile-signin-btn">${escapeHtml(t('signInGoogle'))}</button>`
+            }
+          </div>
+        </div>
+        <h2 class="profile-hero-name">${escapeHtml(name)}</h2>
+        <div class="handle">@${escapeHtml(username)}${privateProfile?.tier ? ` · ${escapeHtml(privateProfile.tier)} Member` : ''}</div>
+        <button type="button" class="profile-cat-btn" id="profile-category-heading">${escapeHtml(publicProfile?.category || t('chooseCategoryTitle'))} ›</button>
+        ${privateProfile?.bio ? `<p class="bio" style="margin-top:6px">${escapeHtml(privateProfile.bio)}</p>` : ''}
         ${
           currentUser
-            ? `<button type="button" id="profile-avatar-btn" class="avatar-btn" aria-label="${escapeHtml(t('profilePhoto'))}"><div class="avatar-large" style="width:102px;height:102px">${avatarHtml(name, getMemberPhotoUrl(currentUser.uid, publicProfile?.photoUrl))}</div></button>`
-            : `<div class="avatar-large" style="width:102px;height:102px">${avatarHtml(null)}</div>`
-        }
-        ${
-          currentUser
-            ? `<button class="btn" id="profile-edit-photo-btn">${escapeHtml(getMemberPhotoUrl(currentUser.uid, publicProfile?.photoUrl) ? t('changePhoto') : t('addPhoto'))}</button>
-               <button class="btn" id="profile-share-btn">Share Profile</button>
-               <button class="btn" id="profile-invite-btn">${escapeHtml(t('inviteFriends'))}</button>
-               <button class="btn" id="profile-edit-bio-btn">Edit Bio</button>
-               <button class="btn" id="profile-workspace-btn">Workspace</button>
-               <button class="btn" id="profile-maps-btn">Map</button>
-               <button class="btn primary" id="profile-edit-settings-btn">${escapeHtml(t('settingsTab'))}</button>
-               <button class="btn" id="profile-switch-btn">${escapeHtml(t('switchAccount'))}</button>`
-            : `<button class="btn primary" id="profile-signin-btn">${escapeHtml(t('signInGoogle'))}</button>`
+            ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+                 <button class="btn btn-compact" id="profile-invite-btn">${escapeHtml(t('inviteFriends'))}</button>
+                 <button class="btn btn-compact" id="profile-edit-bio-btn">Edit Bio</button>
+                 <button class="btn btn-compact" id="profile-workspace-btn">Workspace</button>
+                 <button class="btn btn-compact" id="profile-maps-btn">Map</button>
+                 <button class="btn btn-compact" id="profile-switch-btn">${escapeHtml(t('switchAccount'))}</button>
+               </div>`
+            : ''
         }
       </div>
-      <h3 style="margin:9px 0 0">${escapeHtml(name)}</h3>
-      <div class="handle">@${escapeHtml(username)}</div>
-      <p style="font-size:13px;color:#4f5c55;margin:8px 0 0">${escapeHtml(privateProfile?.bio || '')}</p>
-      <div class="profile-stats">
-        <div><span>Rating ★</span><b id="profile-rating-value">${ratingStats.count ? `${ratingStats.avg} (${ratingStats.count})` : '0.0'}</b></div>
-        <button type="button" id="profile-following-btn" style="border:0;background:none;padding:0;font:inherit;cursor:pointer"><span>Following</span><b id="profile-following-count">${followingList.length}</b></button>
-        <button type="button" id="profile-followers-btn" style="border:0;background:none;padding:0;font:inherit;cursor:pointer"><span>Followers</span><b id="profile-followers-count">${followersList.length}</b></button>
-      </div>
-      <div class="profile-tabs" style="gap:20px">
-        <button class="selected" id="profile-posts-count-btn">Posts (${myPosts.length})</button>
-      </div>
-      <div id="profile-posts-list" style="padding-top:16px"></div>
-    </div>`;
+    </section>
+    <form id="profile-quick-post" class="post-composer-card" style="display:flex;gap:8px;align-items:center">
+      <input id="profile-post-input" maxlength="${POST_MAX}" placeholder="${escapeHtml(t('postPlaceholder'))}" style="flex:1;background:var(--surface-soft);border:1px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--ink);font:inherit;outline:0">
+      <button type="button" class="btn" id="profile-add-video-btn" style="flex:none">+ ${escapeHtml(t('addVideoBtn'))}</button>
+    </form>
+    <div class="profile-stats">
+      <div><span>Rating ★</span><b id="profile-rating-value">${ratingStats.count ? `${ratingStats.avg} (${ratingStats.count})` : '0.0'}</b></div>
+      <button type="button" id="profile-following-btn" style="border:0;background:none;padding:0;font:inherit;cursor:pointer"><span>Following</span><b id="profile-following-count">${followingList.length}</b></button>
+      <button type="button" id="profile-followers-btn" style="border:0;background:none;padding:0;font:inherit;cursor:pointer"><span>Followers</span><b id="profile-followers-count">${followersList.length}</b></button>
+    </div>
+    <div class="profile-tabs" style="gap:20px">
+      <button class="selected" id="profile-posts-count-btn">Posts (${myPosts.length})</button>
+    </div>
+    <div id="profile-posts-list" style="padding-top:12px"></div>`;
 
   renderProfilePostsOnly();
 
@@ -6266,12 +6328,12 @@ function renderNotificationAlertsOnly(): void {
       html += announcementsList
         .map(
           (a) => `
-          <div style="background:#effaff;border-radius:12px;padding:12px 14px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+          <div class="announcement-card">
             <div>
-              <b style="font-size:13px;color:#1a5267">${escapeHtml(a.title)}</b>
-              <p style="margin:4px 0 0;font-size:12px;color:#27444f">${escapeHtml(a.body)}</p>
+              <b>${escapeHtml(a.title)}</b>
+              <p>${escapeHtml(a.body)}</p>
             </div>
-            ${isAdminUser ? `<button type="button" class="more" data-ann-delete="${escapeHtml(a.id)}" style="color:#c93b3b;font-size:12px">Delete</button>` : ''}
+            ${isAdminUser ? `<button type="button" class="more" data-ann-delete="${escapeHtml(a.id)}" style="color:var(--danger);font-size:12px">Delete</button>` : ''}
           </div>`
         )
         .join('');

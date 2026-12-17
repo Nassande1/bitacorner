@@ -1593,6 +1593,15 @@ app.post('/api/push/dispatch', requireFirebaseUser, async (req: AuthenticatedReq
 app.get('/.well-known/assetlinks.json', (_req, res) => {
   res.type('application/json');
   res.setHeader('Cache-Control', 'public, max-age=300');
+  for (const candidate of [
+    path.resolve('public/.well-known/assetlinks.json'),
+    path.resolve('dist/.well-known/assetlinks.json'),
+  ]) {
+    if (fs.existsSync(candidate)) {
+      res.send(fs.readFileSync(candidate, 'utf8'));
+      return;
+    }
+  }
   res.json([
     {
       relation: ['delegate_permission/common.handle_all_urls'],
@@ -1601,6 +1610,7 @@ app.get('/.well-known/assetlinks.json', (_req, res) => {
         package_name: 'cfd.bitacorn.twa',
         sha256_cert_fingerprints: [
           'A9:91:0C:C1:B4:5D:0C:AF:C6:77:66:C8:CB:50:BD:EF:7F:A3:4C:A0:A8:8B:ED:09:90:8C:80:45:FF:87:DB:5B',
+          'AF:B3:FB:79:4C:82:27:39:07:0D:7B:36:77:F5:76:9A:D1:47:1F:79:2A:2E:35:80:10:BB:C5:6F:B1:48:73:FD',
         ],
       },
     },

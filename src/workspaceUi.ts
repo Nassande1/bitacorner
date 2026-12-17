@@ -138,13 +138,13 @@ export async function renderWorkspaceHub(ctx: WorkspaceUiContext): Promise<void>
   const connected = isWorkspaceConnected();
 
   const headerHtml = `
-    <div style="display:flex;gap:16px;align-items:center;border-bottom:1px solid #e9edeb;padding:3px 0 14px">
+    <div class="subpage-header">
       <button class="icon-btn" id="ws-back-btn" aria-label="Back">←</button>
-      <div style="flex:1">
+      <div class="subpage-header-title">
         <b>${esc(ctx.titleLabel)}</b>
-        <div style="font-size:11px;color:#718078">Tasks · Calendar · Drive · Docs · Sheets · Slides · Forms · Meet · Contacts · Gmail · Classroom · Chat</div>
+        <small>Tasks · Calendar · Drive · Docs · Sheets · Slides · Forms · Meet · Contacts · Gmail · Classroom · Chat</small>
       </div>
-      ${connected ? `<button class="btn" id="ws-lock-btn" style="padding:6px 10px;font-size:11px">Lock Token</button>` : ''}
+      ${connected ? `<button class="btn btn-compact" id="ws-lock-btn">Lock Token</button>` : ''}
     </div>
   `;
 
