@@ -66,7 +66,14 @@ sw.addEventListener('activate', (event: Event) => {
 try {
   const navHandler = createHandlerBoundToURL('/index.html');
   const navRoute = new NavigationRoute(navHandler, {
-    denylist: [/^\/__\//, /^\/api\//, /^\/auth\//, /^\/privacy(\.html)?$/, /^\/terms(\.html)?$/],
+    denylist: [
+      /^\/__\//,
+      /^\/api\//,
+      /^\/auth\//,
+      /^\/\.well-known\//,
+      /^\/privacy(\.html)?$/,
+      /^\/terms(\.html)?$/,
+    ],
   });
   registerRoute(navRoute);
 } catch {

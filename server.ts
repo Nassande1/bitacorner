@@ -1590,6 +1590,23 @@ app.post('/api/push/dispatch', requireFirebaseUser, async (req: AuthenticatedReq
   }
 });
 
+app.get('/.well-known/assetlinks.json', (_req, res) => {
+  res.type('application/json');
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.json([
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'cfd.bitacorn.twa',
+        sha256_cert_fingerprints: [
+          'A9:91:0C:C1:B4:5D:0C:AF:C6:77:66:C8:CB:50:BD:EF:7F:A3:4C:A0:A8:8B:ED:09:90:8C:80:45:FF:87:DB:5B',
+        ],
+      },
+    },
+  ]);
+});
+
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found' });
 });
@@ -1651,12 +1668,16 @@ async function startServer() {
     const distPath = path.resolve('dist');
     app.use(
       express.static(distPath, {
+        dotfiles: 'allow',
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('sw.js') || filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           } else if (filePath.endsWith('.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json');
             res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.endsWith('assetlinks.json')) {
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Cache-Control', 'public, max-age=300');
           }
         },
       })

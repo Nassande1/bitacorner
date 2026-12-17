@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "cfd.bitacorn.twa",
+      "sha256_cert_fingerprints": [
+        "A9:91:0C:C1:B4:5D:0C:AF:C6:77:66:C8:CB:50:BD:EF:7F:A3:4C:A0:A8:8B:ED:09:90:8C:80:45:FF:87:DB:5B"
+      ]
+    }
+  }
+]
