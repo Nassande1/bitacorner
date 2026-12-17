@@ -64,27 +64,80 @@ export function initPwaSupport(): void {
           });
         });
       }
-    } else {
-      const hadController = Boolean(
-        'serviceWorker' in window.navigator && window.navigator.serviceWorker.controller
-      );
+    } else if ('serviceWorker' in window.navigator) {
+      let hasActiveController = Boolean(window.navigator.serviceWorker.controller);
       let reloadingOnUpdate = false;
-      if ('serviceWorker' in window.navigator) {
-        window.navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (hadController && !reloadingOnUpdate) {
-            reloadingOnUpdate = true;
-            window.location.reload();
-          }
+      let lastUpdateCheckAt = 0;
+
+      const triggerSafeReload = () => {
+        if (reloadingOnUpdate) return;
+        reloadingOnUpdate = true;
+        window.location.reload();
+      };
+
+      const activateWaitingWorker = (reg: ServiceWorkerRegistration) => {
+        if (reg.waiting) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+      };
+
+      const attachRegistrationListeners = (reg: ServiceWorkerRegistration) => {
+        activateWaitingWorker(reg);
+        reg.addEventListener('updatefound', () => {
+          const nextWorker = reg.installing;
+          if (!nextWorker) return;
+          nextWorker.addEventListener('statechange', () => {
+            if (nextWorker.state === 'installed' && window.navigator.serviceWorker.controller) {
+              nextWorker.postMessage({ type: 'SKIP_WAITING' });
+            }
+          });
         });
-      }
+      };
+
+      const checkForAppUpdate = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastUpdateCheckAt < 30_000) return;
+        lastUpdateCheckAt = now;
+        void window.navigator.serviceWorker
+          .getRegistration()
+          .then((reg) => {
+            if (!reg) return;
+            activateWaitingWorker(reg);
+            return reg.update();
+          })
+          .catch(() => undefined);
+      };
+
+      window.navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hasActiveController) {
+          triggerSafeReload();
+        } else {
+          hasActiveController = true;
+        }
+      });
+
       registerSW({
         immediate: true,
         onRegisteredSW(_swUrl, registration) {
           if (registration) {
+            attachRegistrationListeners(registration);
             void registration.update().catch(() => undefined);
           }
         },
       });
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkForAppUpdate();
+        }
+      });
+      window.addEventListener('focus', () => checkForAppUpdate());
+      window.addEventListener('online', () => checkForAppUpdate(true));
+      window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          checkForAppUpdate(true);
+        }
+      }, 180_000);
     }
   } catch {
     // Service worker registration skipped if blocked in embedded preview

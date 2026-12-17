@@ -59,6 +59,13 @@ sw.addEventListener('install', () => {
   void sw.skipWaiting();
 });
 
+sw.addEventListener('message', (rawEvent: Event) => {
+  const event = rawEvent as MessageEvent<{ type?: unknown }>;
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    void sw.skipWaiting();
+  }
+});
+
 sw.addEventListener('activate', (event: Event) => {
   (event as SwPushEvent).waitUntil(sw.clients.claim());
 });
