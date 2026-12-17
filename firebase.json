@@ -1,4 +1,8 @@
 {
+  "firestore": {
+    "database": "ai-studio-bitacorneraistud-2af7e1dd-277a-4ca1-93ce-3f78380df54a",
+    "rules": "firestore.rules"
+  },
   "hosting": {
     "public": "dist",
     "ignore": [

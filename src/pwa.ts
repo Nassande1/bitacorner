@@ -65,7 +65,26 @@ export function initPwaSupport(): void {
         });
       }
     } else {
-      registerSW({ immediate: true });
+      const hadController = Boolean(
+        'serviceWorker' in window.navigator && window.navigator.serviceWorker.controller
+      );
+      let reloadingOnUpdate = false;
+      if ('serviceWorker' in window.navigator) {
+        window.navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (hadController && !reloadingOnUpdate) {
+            reloadingOnUpdate = true;
+            window.location.reload();
+          }
+        });
+      }
+      registerSW({
+        immediate: true,
+        onRegisteredSW(_swUrl, registration) {
+          if (registration) {
+            void registration.update().catch(() => undefined);
+          }
+        },
+      });
     }
   } catch {
     // Service worker registration skipped if blocked in embedded preview

@@ -1,3 +1,4 @@
+import './styles.css';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type { Unsubscribe } from 'firebase/firestore';
 import { apiUrl, warmBackendHealth } from './apiBase';
@@ -2877,7 +2878,7 @@ function renderSearch(queryText = ''): void {
       </div>
       ${
         subset.length
-          ? `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 12px">${subset.map(renderPersonCardHtml).join('')}</div>`
+          ? `<div class="members-grid">${subset.map(renderPersonCardHtml).join('')}</div>`
           : `<div class="empty"><h2>No members yet</h2><p>${activeSearchFilterMode === 'following' ? 'Follow members from Search to see them here.' : `No members in ${escapeHtml(modeTitle)} yet.`}</p></div>`
       }`;
   } else if (!q) {
@@ -3017,7 +3018,7 @@ function renderSearch(queryText = ''): void {
   } else {
     html = `<div class="section-head"><h2>${visible.length} ${visible.length === 1 ? 'person' : 'people'} found</h2></div>`;
     if (visible.length) {
-      html += `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 12px">${visible.map(renderPersonCardHtml).join('')}</div>`;
+      html += `<div class="members-grid">${visible.map(renderPersonCardHtml).join('')}</div>`;
     } else {
       html += `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div><h2>No people found</h2><p>Try searching another name, username or topic.</p></div>`;
     }
@@ -3260,7 +3261,7 @@ function renderPostCardHtml(post: PostRecord, highlightNew = false): string {
   const commentsCount = eng?.commentsCount ?? 0;
 
   return `
-    <article data-post-card="${escapeHtml(post.id)}" style="background:${isNewPost ? '#f4fbf8' : '#fff'};border:1px solid ${isNewPost ? '#90d9bc' : '#edf0ee'};border-radius:12px;padding:16px;margin-bottom:13px;box-shadow:0 2px 8px #00000006">
+    <article class="post-card ${isNewPost ? 'is-new' : ''}" data-post-card="${escapeHtml(post.id)}">
       <div style="display:flex;justify-content:space-between;align-items:center;color:#26312b;font-size:13px">
         <button type="button" data-post-author="${escapeHtml(post.authorUid)}" style="border:0;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left;display:inline-flex;align-items:center;gap:8px"><span class="avatar-inline">${avatarHtml(post.authorName, getMemberPhotoUrl(post.authorUid, authorProf?.photoUrl))}</span><span><b>${escapeHtml(post.authorName)}</b> <span class="handle-short">@${escapeHtml(post.authorUsername)}${badge}</span></span></button>
         <span style="display:flex;align-items:center;gap:8px">
@@ -4111,8 +4112,8 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
       <button class="${activeFeedFilter === 'mine' ? 'selected' : ''}" data-feed-filter="mine">Mine (${counts.mine})</button>
       <button class="${activeFeedFilter === 'meetups' ? 'selected' : ''}" data-feed-filter="meetups">Meetups (${counts.meetups})</button>
     </div>
-    <form id="post-form" style="margin-bottom:16px">
-      <input id="post-input" placeholder="${currentUser ? escapeHtml(t('postPlaceholder')) : 'Sign in with Google to post...'}" maxlength="${POST_MAX}" style="width:100%;border:0;border-radius:13px;background:#f0f2f1;padding:14px;font:inherit;outline:0">
+    <form id="post-form" class="post-composer-card">
+      <input id="post-input" placeholder="${currentUser ? escapeHtml(t('postPlaceholder')) : 'Sign in with Google to post...'}" maxlength="${POST_MAX}" style="width:100%;border:1px solid var(--line);border-radius:12px;background:var(--surface-soft);padding:13px 14px;font:inherit;outline:0">
       <input id="post-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
       <input id="post-video-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp,video/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
       <div id="post-photo-selected" style="display:none"></div>
@@ -4335,7 +4336,24 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
         toast(t('videoUploadCancelled'));
       } else {
         console.error('Post/media publish error:', err);
-        toast(err instanceof Error ? err.message : 'Could not publish post');
+        let displayMsg = err instanceof Error ? err.message : 'Could not publish post';
+        if (displayMsg.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(displayMsg) as {
+              error?: string;
+              operationType?: string;
+              path?: string;
+            };
+            if (parsed.error) {
+              displayMsg = parsed.path
+                ? `${parsed.error} (${parsed.operationType || 'write'} ${parsed.path})`
+                : parsed.error;
+            }
+          } catch {
+            // Keep raw message if JSON parsing fails
+          }
+        }
+        toast(displayMsg);
       }
     } finally {
       activeUploadController = null;
@@ -4971,14 +4989,16 @@ function renderWallet(which: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw
 
   const pending = which === 'Pending';
   contentEl.innerHTML = `
-    <div class="wallet-head">
-      <h2>Balance</h2>
-      <div style="display:flex;gap:8px">
+    <div class="wallet-hero-card">
+      <div>
+        <div class="wallet-hero-label">Available Balance</div>
+        <div class="wallet-balance">$0.00</div>
+      </div>
+      <div class="wallet-hero-actions">
+        <button class="btn primary" id="wallet-withdraw">Withdraw Money</button>
         <button class="btn" id="wallet-earnings">View earnings</button>
-        <button class="btn" id="wallet-withdraw">Withdraw Money</button>
       </div>
     </div>
-    <div class="wallet-balance">$0.00</div>
     <div class="wallet-tabs">
       <button class="${pending ? '' : 'selected'}" id="wallet-tab-tx">Transactions</button>
       <button class="${pending ? 'selected' : ''}" id="wallet-tab-pending">Pending</button>
@@ -6560,11 +6580,92 @@ document.getElementById('login-skip-btn')?.addEventListener('click', () => {
   skippedLoginOnce = true;
   loginScreenEl.classList.add('hidden');
 });
+document.getElementById('landing-nav-signin')?.addEventListener('click', () => {
+  void handleGoogleLogin();
+});
+document.getElementById('landing-bottom-signin')?.addEventListener('click', () => {
+  void handleGoogleLogin();
+});
+document.getElementById('landing-bento-preview')?.addEventListener('click', () => {
+  skippedLoginOnce = true;
+  loginScreenEl.classList.add('hidden');
+});
+document.getElementById('landing-bottom-preview')?.addEventListener('click', () => {
+  skippedLoginOnce = true;
+  loginScreenEl.classList.add('hidden');
+});
+document.getElementById('landing-install-btn')?.addEventListener('click', () => {
+  openPwaInstallModal();
+});
+document.getElementById('aside-install-btn')?.addEventListener('click', () => {
+  openPwaInstallModal();
+});
+document.getElementById('aside-invite-btn')?.addEventListener('click', () => {
+  openInviteFriendsModal();
+});
+document.getElementById('aside-go-timeline')?.addEventListener('click', () => {
+  void showTab('Timeline');
+});
+document.getElementById('aside-go-workspace')?.addEventListener('click', () => {
+  activeAccountSubtab = 'Workspace';
+  void showTab('Account');
+});
+document.getElementById('aside-go-maps')?.addEventListener('click', () => {
+  activeAccountSubtab = 'Maps';
+  void showTab('Account');
+});
+
+const syncAsideInstallButton = () => {
+  const asideInstall = document.getElementById('aside-install-btn');
+  const landingInstall = document.getElementById('landing-install-btn');
+  const installed = getPwaInstallState().isInstalled;
+  if (asideInstall) asideInstall.hidden = installed;
+  if (landingInstall) landingInstall.hidden = installed;
+};
+
+const applyDeviceTypographyAttributes = () => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const ua = navigator.userAgent || '';
+  const platform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
+      ?.platform ||
+    navigator.platform ||
+    '';
+  const maxTouch = navigator.maxTouchPoints || 0;
+  let deviceOs = 'linux';
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(platform) && maxTouch > 1)) {
+    deviceOs = 'ios';
+  } else if (/Android/i.test(ua)) {
+    deviceOs = 'android';
+  } else if (/Mac/i.test(platform) || /Macintosh|Mac OS/i.test(ua)) {
+    deviceOs = 'macos';
+  } else if (/Win/i.test(platform) || /Windows/i.test(ua)) {
+    deviceOs = 'windows';
+  }
+
+  const width = window.innerWidth || 390;
+  const deviceForm =
+    width < 400
+      ? 'compact'
+      : width < 680
+      ? 'mobile'
+      : width < 960
+      ? 'tablet'
+      : 'desktop';
+
+  document.documentElement.dataset.deviceOs = deviceOs;
+  document.documentElement.dataset.deviceForm = deviceForm;
+};
+
+applyDeviceTypographyAttributes();
+window.addEventListener('resize', applyDeviceTypographyAttributes, { passive: true });
 
 initPwaSupport();
 syncOfflineBanner();
+syncAsideInstallButton();
 onPwaStateChange(() => {
   syncOfflineBanner();
+  syncAsideInstallButton();
   if (activeTab !== '') renderTopbar();
   if (activeTab === 'Account' && activeAccountSubtab === 'Settings') {
     void renderAccount('Settings');

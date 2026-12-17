@@ -1166,15 +1166,36 @@ export async function createPost(
     payload.imageDataUrl = cleanImage;
   }
 
+  let committedPayload = payload;
   try {
     await setDoc(postRef, payload);
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `posts/${postRef.id}`);
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    const hasExtendedVideoFields =
+      'videoPosterDataUrl' in payload || 'videoDriveFileId' in payload;
+    if (
+      hasExtendedVideoFields &&
+      (code === 'permission-denied' || msg.includes('insufficient permissions'))
+    ) {
+      const { videoPosterDataUrl: _p, videoDriveFileId: _d, ...basePayload } = payload;
+      try {
+        await setDoc(postRef, basePayload);
+        committedPayload = basePayload;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.CREATE, `posts/${postRef.id}`);
+      }
+    } else {
+      handleFirestoreError(error, OperationType.CREATE, `posts/${postRef.id}`);
+    }
   }
   if (visibility === 'followers') {
     const followerPostRef = doc(db, 'followerFeeds', author.uid, 'posts', postRef.id);
     try {
-      await setDoc(followerPostRef, payload);
+      await setDoc(followerPostRef, committedPayload);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `followerFeeds/${author.uid}/posts/${postRef.id}`);
     }
