@@ -698,13 +698,31 @@ service cloud.firestore {
           && isOwner(userId)
           && isChatMemberForReceipt()
           && isValidChatReceipt(incoming(), userId)
-          && incoming().uid == existing().uid
+          && (!('uid' in existing()) || incoming().uid == existing().uid)
           && incoming().updatedAt == request.time
-          && incoming().deliveredAt >= existing().deliveredAt
-          && (incoming().deliveredAt == existing().deliveredAt || incoming().deliveredAt == request.time)
-          && (!('readAt' in existing()) || ('readAt' in incoming() && incoming().readAt >= existing().readAt))
-          && (!('readAt' in incoming()) || (('readAt' in existing() && incoming().readAt == existing().readAt) || incoming().readAt == request.time))
-          && (!('typingAt' in incoming()) || (('typingAt' in existing() && incoming().typingAt == existing().typingAt) || incoming().typingAt == request.time));
+          && (
+            !('deliveredAt' in existing())
+            || !(existing().deliveredAt is timestamp)
+            || (
+              incoming().deliveredAt >= existing().deliveredAt
+              && (incoming().deliveredAt == existing().deliveredAt || incoming().deliveredAt == request.time)
+            )
+          )
+          && (
+            !('readAt' in existing())
+            || !(existing().readAt is timestamp)
+            || ('readAt' in incoming() && incoming().readAt >= existing().readAt)
+          )
+          && (
+            !('readAt' in incoming())
+            || ('readAt' in existing() && existing().readAt is timestamp && incoming().readAt == existing().readAt)
+            || incoming().readAt == request.time
+          )
+          && (
+            !('typingAt' in incoming())
+            || ('typingAt' in existing() && existing().typingAt is timestamp && incoming().typingAt == existing().typingAt)
+            || incoming().typingAt == request.time
+          );
         allow delete: if false;
       }
     }

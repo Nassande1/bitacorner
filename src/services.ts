@@ -1631,11 +1631,32 @@ export function subscribeChatReceipts(
   );
 }
 
+const ALLOWED_RECEIPT_KEYS = new Set([
+  'uid',
+  'deliveredAt',
+  'readAt',
+  'typingActivity',
+  'typingAt',
+  'updatedAt',
+]);
+
+function isCleanExistingReceipt(
+  data: Record<string, unknown> | undefined,
+  uid: string
+): boolean {
+  if (!data) return false;
+  if (data.uid !== uid || !data.deliveredAt) return false;
+  return Object.keys(data).every(
+    (k) => ALLOWED_RECEIPT_KEYS.has(k) && data[k] !== null && data[k] !== undefined
+  );
+}
+
 export async function upsertChatReceipt(
   chatId: string,
   uid: string,
   markRead: boolean
 ): Promise<void> {
+  if (!chatId || !uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
   const ref = doc(db, 'chats', chatId, 'receipts', uid);
   const path = `chats/${chatId}/receipts/${uid}`;
   let snap;
@@ -1645,7 +1666,11 @@ export async function upsertChatReceipt(
     handleFirestoreError(error, OperationType.GET, path);
   }
 
-  if (!snap.exists()) {
+  const existingData = snap.exists()
+    ? (snap.data() as Record<string, unknown>)
+    : undefined;
+
+  if (!snap.exists() || !isCleanExistingReceipt(existingData, uid)) {
     const payload: Record<string, unknown> = {
       uid,
       deliveredAt: serverTimestamp(),
@@ -1657,7 +1682,11 @@ export async function upsertChatReceipt(
     try {
       await setDoc(ref, payload);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+      handleFirestoreError(
+        error,
+        snap.exists() ? OperationType.UPDATE : OperationType.CREATE,
+        path
+      );
     }
   } else {
     const updates: Record<string, unknown> = {
@@ -1680,11 +1709,17 @@ export async function setChatTypingActivity(
   uid: string,
   activity: TypingActivityState
 ): Promise<void> {
+  if (!chatId || !uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
   const ref = doc(db, 'chats', chatId, 'receipts', uid);
   const path = `chats/${chatId}/receipts/${uid}`;
+  let op: OperationType = OperationType.GET;
   try {
     const snap = await getDoc(ref);
-    if (!snap.exists()) {
+    const existingData = snap.exists()
+      ? (snap.data() as Record<string, unknown>)
+      : undefined;
+    if (!snap.exists() || !isCleanExistingReceipt(existingData, uid)) {
+      op = snap.exists() ? OperationType.UPDATE : OperationType.CREATE;
       await setDoc(ref, {
         uid,
         deliveredAt: serverTimestamp(),
@@ -1694,6 +1729,7 @@ export async function setChatTypingActivity(
         updatedAt: serverTimestamp(),
       });
     } else {
+      op = OperationType.UPDATE;
       await updateDoc(ref, {
         typingActivity: activity,
         typingAt: serverTimestamp(),
@@ -1703,7 +1739,7 @@ export async function setChatTypingActivity(
   } catch (error) {
     // Log structured context cleanly without breaking compose UX on transient network hiccups
     try {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      handleFirestoreError(error, op, path);
     } catch {
       // Non-fatal typing indicator error
     }
