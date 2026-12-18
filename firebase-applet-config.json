@@ -7,5 +7,6 @@
   "messagingSenderId": "690062388580",
   "measurementId": "",
   "oAuthClientId": "690062388580-7gdoea7kppbiuteh3p24i3rnd2bi62oq.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "recaptchaSiteKey": "",
+  "firestoreDatabaseId": "ai-studio-bitacorneraistud-2af7e1dd-277a-4ca1-93ce-3f78380df54a"
 }
