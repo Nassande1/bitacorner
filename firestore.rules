@@ -218,12 +218,14 @@ service cloud.firestore {
     // Validation Blueprint: ChatReceipt (/chats/{chatId}/receipts/{userId})
     function isValidChatReceipt(data, userId) {
       return data.keys().hasAll(['uid', 'deliveredAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'deliveredAt', 'readAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'deliveredAt', 'readAt', 'typingActivity', 'typingAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == userId
         && data.uid == request.auth.uid
         && data.deliveredAt is timestamp
         && (!('readAt' in data) || data.readAt is timestamp)
+        && (!('typingActivity' in data) || (data.typingActivity is string && data.typingActivity in ['idle', 'typing', 'recording']))
+        && (!('typingAt' in data) || data.typingAt is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -667,7 +669,8 @@ service cloud.firestore {
           && isValidChatReceipt(incoming(), userId)
           && incoming().deliveredAt == request.time
           && incoming().updatedAt == request.time
-          && (!('readAt' in incoming()) || incoming().readAt == request.time);
+          && (!('readAt' in incoming()) || incoming().readAt == request.time)
+          && (!('typingAt' in incoming()) || incoming().typingAt == request.time);
         allow update: if isVerifiedUser()
           && isValidId(chatId)
           && isValidId(userId)
@@ -679,7 +682,8 @@ service cloud.firestore {
           && incoming().deliveredAt >= existing().deliveredAt
           && (incoming().deliveredAt == existing().deliveredAt || incoming().deliveredAt == request.time)
           && (!('readAt' in existing()) || ('readAt' in incoming() && incoming().readAt >= existing().readAt))
-          && (!('readAt' in incoming()) || (('readAt' in existing() && incoming().readAt == existing().readAt) || incoming().readAt == request.time));
+          && (!('readAt' in incoming()) || (('readAt' in existing() && incoming().readAt == existing().readAt) || incoming().readAt == request.time))
+          && (!('typingAt' in incoming()) || (('typingAt' in existing() && incoming().typingAt == existing().typingAt) || incoming().typingAt == request.time));
         allow delete: if false;
       }
     }

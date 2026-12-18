@@ -223,10 +223,14 @@ export interface ChatMessageRecord {
   pending?: boolean;
 }
 
+export type TypingActivityState = 'idle' | 'typing' | 'recording';
+
 export interface ChatReceiptRecord {
   uid: string;
   deliveredAt?: TimestampLike;
   readAt?: TimestampLike;
+  typingActivity?: TypingActivityState;
+  typingAt?: TimestampLike;
   updatedAt?: TimestampLike;
 }
 
@@ -1667,6 +1671,41 @@ export async function upsertChatReceipt(
       await updateDoc(ref, updates);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+}
+
+export async function setChatTypingActivity(
+  chatId: string,
+  uid: string,
+  activity: TypingActivityState
+): Promise<void> {
+  const ref = doc(db, 'chats', chatId, 'receipts', uid);
+  const path = `chats/${chatId}/receipts/${uid}`;
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid,
+        deliveredAt: serverTimestamp(),
+        readAt: serverTimestamp(),
+        typingActivity: activity,
+        typingAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        typingActivity: activity,
+        typingAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    // Log structured context cleanly without breaking compose UX on transient network hiccups
+    try {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    } catch {
+      // Non-fatal typing indicator error
     }
   }
 }

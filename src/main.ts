@@ -109,6 +109,7 @@ import {
   revokeInvitation,
   sendChatMessage,
   sendChatRequest,
+  setChatTypingActivity,
   setGoogleProfilePhoto,
   setUserRating,
   signInWithGoogle,
@@ -158,6 +159,7 @@ import {
   type MeetupRsvpRecord,
   type NotificationRecord,
   type NotificationSettingsRecord,
+  type TypingActivityState,
   type PostCommentRecord,
   type PostRecord,
   type PrivateUserProfile,
@@ -343,6 +345,8 @@ let activeChat: ChatRecord | null = null;
 let chatMessagesUnsub: Unsubscribe | null = null;
 let refreshActiveChatTick: (() => void) | null = null;
 let activeVoiceRecorderCleanup: (() => void) | null = null;
+let typingPublishCleanup: (() => void) | null = null;
+let lastTypingHeartbeat: { chatId: string; state: TypingActivityState; atMs: number } | null = null;
 let notificationsUnsub: Unsubscribe | null = null;
 let publicProfilesUnsub: Unsubscribe | null = null;
 let avatarsUnsub: Unsubscribe | null = null;
@@ -649,6 +653,10 @@ function applyLocalizedStaticChrome(): void {
 }
 
 function cleanupChatSubscription(): void {
+  if (typingPublishCleanup) {
+    typingPublishCleanup();
+    typingPublishCleanup = null;
+  }
   if (activeVoiceRecorderCleanup) {
     activeVoiceRecorderCleanup();
     activeVoiceRecorderCleanup = null;
@@ -4552,6 +4560,93 @@ function toggleChatPrefFlag(kind: 'pinned' | 'muted', uid: string | undefined, c
   return nextState;
 }
 
+const TYPING_STALE_MS = 8500;
+
+function getChatDraftsMap(uid: string | undefined): Record<string, string> {
+  if (!uid) return {};
+  try {
+    const raw = localStorage.getItem(`bc_chat_drafts_v1_${uid}`);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>;
+    }
+  } catch {
+    // Ignore malformed localStorage drafts
+  }
+  return {};
+}
+
+function getChatDraft(uid: string | undefined, chatId: string): string {
+  const map = getChatDraftsMap(uid);
+  const val = map[chatId];
+  return typeof val === 'string' ? val : '';
+}
+
+function setChatDraft(uid: string | undefined, chatId: string, text: string): void {
+  if (!uid) return;
+  const map = getChatDraftsMap(uid);
+  if (text.trim().length > 0) {
+    map[chatId] = text;
+  } else {
+    delete map[chatId];
+  }
+  try {
+    localStorage.setItem(`bc_chat_drafts_v1_${uid}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getChatTypingStatus(
+  chat: ChatRecord,
+  selfUid?: string
+): { label: string; isRecording: boolean } | null {
+  const receipts = chatReceiptsMap.get(chat.id) ?? [];
+  const now = Date.now();
+  const active = receipts
+    .filter((r) => {
+      if (r.uid === selfUid) return false;
+      if (r.typingActivity !== 'typing' && r.typingActivity !== 'recording') return false;
+      const tsMs = getTimestampMs(r.typingAt);
+      return tsMs > 0 && now - tsMs <= TYPING_STALE_MS;
+    })
+    .sort((a, b) => getTimestampMs(b.typingAt) - getTimestampMs(a.typingAt))[0];
+
+  if (!active) return null;
+  const isRecording = active.typingActivity === 'recording';
+  if (!chat.isGroup) {
+    return {
+      label: isRecording ? 'recording voice...' : 'typing...',
+      isRecording,
+    };
+  }
+  const peer = publicProfiles.find((p) => p.uid === active.uid);
+  const who = peer?.username ? `@${peer.username}` : 'Someone';
+  return {
+    label: isRecording ? `${who} is recording voice...` : `${who} is typing...`,
+    isRecording,
+  };
+}
+
+function renderTypingIndicatorHtml(label: string): string {
+  return `<span class="chat-live-typing"><span class="chat-typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>${escapeHtml(label)}</span>`;
+}
+
+function pushTypingHeartbeat(chatId: string, state: TypingActivityState): void {
+  if (!currentUser) return;
+  const now = Date.now();
+  if (
+    lastTypingHeartbeat &&
+    lastTypingHeartbeat.chatId === chatId &&
+    lastTypingHeartbeat.state === state &&
+    (state === 'idle' || now - lastTypingHeartbeat.atMs < 3000)
+  ) {
+    return;
+  }
+  lastTypingHeartbeat = { chatId, state, atMs: now };
+  void setChatTypingActivity(chatId, currentUser.uid, state);
+}
+
 function normalizeRecordedAudioDataUrl(rawDataUrl: string): string {
   const commaIdx = rawDataUrl.indexOf(',');
   if (commaIdx < 0) return '';
@@ -4754,6 +4849,8 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     const peerProfile = getChatPeerProfile(chat);
     const isPinnedNow = getChatPrefSet('pinned', currentUser.uid).has(chat.id);
     const isMutedNow = getChatPrefSet('muted', currentUser.uid).has(chat.id);
+    const initialDraft = getChatDraft(currentUser.uid, chat.id);
+    const initialTyping = getChatTypingStatus(chat, currentUser.uid);
 
     contentEl.innerHTML = `
       <div class="chat-thread-header">
@@ -4765,11 +4862,11 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
               chat.isGroup
                 ? `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
                     <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
-                    <div style="font-size:11px;color:var(--blue);font-weight:600">${chat.participantIds.length} members · View ›</div>
+                    <div id="chat-group-subtitle" style="font-size:11px;color:var(--blue);font-weight:600">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : `${chat.participantIds.length} members · View ›`}</div>
                    </button>`
                 : `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
                     <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
-                    <div id="chat-peer-status" style="margin-top:2px">${renderPresenceHtml(peerProfile)}</div>
+                    <div id="chat-peer-status" style="margin-top:2px">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : renderPresenceHtml(peerProfile)}</div>
                    </button>`
             }
           </div>
@@ -4791,6 +4888,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         <div class="empty" style="padding:24px">Loading messages...</div>
       </div>
       <div class="chat-compose-wrap">
+        <div id="chat-peer-typing-bar" class="chat-peer-typing-bar" style="display:${initialTyping ? 'flex' : 'none'}">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : ''}</div>
         <div id="chat-suggest-strip" class="chat-suggest-strip" aria-label="Smart chat suggestions"></div>
         <div id="chat-sticker-tray" class="chat-sticker-tray" style="display:none">
           <div class="chat-emoji-row">
@@ -4812,7 +4910,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
           <button type="button" class="btn" id="chat-sticker-toggle-btn" style="padding:8px 10px;font-size:14px;flex:none" title="Emojis & Stickers" aria-label="Emojis and Stickers">😊</button>
           <label for="chat-photo-input" class="btn" id="chat-photo-pick-btn" style="padding:8px 10px;font-size:13px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Send photo" aria-label="Send photo">📷</label>
           <button type="button" class="btn" id="chat-voice-record-btn" style="padding:8px 10px;font-size:13px;flex:none" title="Record voice note" aria-label="Record voice note">🎙️</button>
-          <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
+          <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" value="${escapeHtml(initialDraft)}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
           <button class="btn primary" type="submit">Send</button>
         </form>
         <div id="chat-char-count" class="chat-char-count" style="display:none"></div>
@@ -5255,12 +5353,38 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       });
     };
 
-    refreshActiveChatTick = () => {
-      if (!chat.isGroup) {
+    const renderPeerTypingUi = () => {
+      const typingInfo = getChatTypingStatus(chat, currentUser?.uid);
+      if (chat.isGroup) {
+        const grpSub = document.getElementById('chat-group-subtitle');
+        if (grpSub) {
+          grpSub.innerHTML = typingInfo
+            ? renderTypingIndicatorHtml(typingInfo.label)
+            : `${chat.participantIds.length} members · View ›`;
+        }
+      } else {
         const peer = getChatPeerProfile(chat);
         const hdr = document.getElementById('chat-peer-status');
-        if (hdr) hdr.innerHTML = renderPresenceHtml(peer);
+        if (hdr) {
+          hdr.innerHTML = typingInfo
+            ? renderTypingIndicatorHtml(typingInfo.label)
+            : renderPresenceHtml(peer);
+        }
       }
+      const typingBar = document.getElementById('chat-peer-typing-bar');
+      if (typingBar) {
+        if (typingInfo) {
+          typingBar.style.display = 'flex';
+          typingBar.innerHTML = renderTypingIndicatorHtml(typingInfo.label);
+        } else {
+          typingBar.style.display = 'none';
+          typingBar.innerHTML = '';
+        }
+      }
+    };
+
+    refreshActiveChatTick = () => {
+      renderPeerTypingUi();
       renderChatThread(false);
     };
 
@@ -5435,6 +5559,8 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       if (recordingBar) recordingBar.style.display = 'none';
       if (voiceRecordBtn) voiceRecordBtn.disabled = false;
       activeVoiceRecorderCleanup = null;
+      const curInput = document.getElementById('chat-msg-input') as HTMLInputElement | null;
+      pushTypingHeartbeat(chat.id, curInput?.value.trim() ? 'typing' : 'idle');
     };
 
     const finishAndSendRecording = () => {
@@ -5499,6 +5625,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       };
 
       recordingStartedAtMs = Date.now();
+      pushTypingHeartbeat(chat.id, 'recording');
       if (recordingBar) recordingBar.style.display = 'flex';
       if (recordingTimerEl) recordingTimerEl.textContent = '0:00';
       if (voiceRecordBtn) voiceRecordBtn.disabled = true;
@@ -5587,10 +5714,20 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
 
     const chatMsgInput = document.getElementById('chat-msg-input') as HTMLInputElement | null;
     const charCountEl = document.getElementById('chat-char-count');
-    chatMsgInput?.addEventListener('input', () => {
-      renderChatSuggestionsStrip();
+    let typingIdleTimer: number | null = null;
+    const clearTypingIdleTimer = () => {
+      if (typingIdleTimer !== null) {
+        window.clearTimeout(typingIdleTimer);
+        typingIdleTimer = null;
+      }
+    };
+    typingPublishCleanup = () => {
+      clearTypingIdleTimer();
+      pushTypingHeartbeat(chat.id, 'idle');
+    };
+
+    const syncCharCountUi = (len: number) => {
       if (!charCountEl) return;
-      const len = chatMsgInput.value.length;
       if (len >= 380) {
         charCountEl.style.display = 'block';
         charCountEl.textContent = `${len} / ${CHAT_MESSAGE_MAX}`;
@@ -5598,8 +5735,26 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       } else {
         charCountEl.style.display = 'none';
       }
+    };
+
+    chatMsgInput?.addEventListener('input', () => {
+      renderChatSuggestionsStrip();
+      const rawVal = chatMsgInput.value;
+      setChatDraft(currentUser?.uid, chat.id, rawVal);
+      syncCharCountUi(rawVal.length);
+      clearTypingIdleTimer();
+      if (rawVal.trim().length > 0) {
+        pushTypingHeartbeat(chat.id, 'typing');
+        typingIdleTimer = window.setTimeout(() => {
+          pushTypingHeartbeat(chat.id, 'idle');
+        }, 3500);
+      } else {
+        pushTypingHeartbeat(chat.id, 'idle');
+      }
     });
+    syncCharCountUi(initialDraft.length);
     renderChatSuggestionsStrip();
+    renderPeerTypingUi();
 
     document.getElementById('chat-send-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -5609,6 +5764,10 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       const submitBtn = document.querySelector<HTMLButtonElement>('#chat-send-form button[type="submit"]');
       const text = input.value.trim();
       if (!text) return;
+
+      clearTypingIdleTimer();
+      pushTypingHeartbeat(chat.id, 'idle');
+      setChatDraft(currentUser?.uid, chat.id, '');
 
       const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const optimistic: ChatMessageRecord = {
@@ -5622,6 +5781,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
 
       input.value = '';
       if (charCountEl) charCountEl.style.display = 'none';
+      renderChatSuggestionsStrip();
       pendingMessages.push(optimistic);
       renderChatThread(true);
       if (submitBtn) submitBtn.disabled = true;
@@ -5645,6 +5805,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
         renderChatThread(true);
         input.value = text;
+        setChatDraft(currentUser?.uid, chat.id, text);
         input.dispatchEvent(new Event('input'));
         toast('Message could not be sent');
       } finally {
@@ -5736,15 +5897,23 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
                 if (!latest) return m;
                 return getTimestampMs(m.createdAt) >= getTimestampMs(latest.createdAt) ? m : latest;
               }, null);
+              const typingStatus = getChatTypingStatus(c, currentUser?.uid);
+              const draftText = getChatDraft(currentUser?.uid, c.id).trim();
               const sentByMe = Boolean(latestMsg && latestMsg.senderUid === currentUser?.uid);
-              const previewTickHtml = sentByMe
-                ? renderPreviewTickHtml(getMessageDeliveryStatus(latestMsg!, c.id))
-                : '';
+              const previewTickHtml =
+                !typingStatus && !draftText && sentByMe
+                  ? renderPreviewTickHtml(getMessageDeliveryStatus(latestMsg!, c.id))
+                  : '';
               const previewPrefix = sentByMe
                 ? 'You: '
                 : c.isGroup && latestMsg?.senderUsername
                 ? `@${latestMsg.senderUsername}: `
                 : '';
+              const previewHtml = typingStatus
+                ? renderTypingIndicatorHtml(typingStatus.label)
+                : draftText
+                ? `<span class="chat-draft-tag">Draft:</span>${escapeHtml(draftText)}`
+                : `${previewTickHtml}${escapeHtml(previewPrefix)}${escapeHtml(c.lastMessage || 'Start chatting')}`;
               return `
                 <button class="chat-row-card ${unreadCount > 0 ? 'has-unread' : ''} ${isPinned ? 'is-pinned' : ''}" data-chat-id="${escapeHtml(c.id)}">
                   <span class="avatar-large" style="width:50px;height:50px;border-radius:50%;font-size:17px">${c.isGroup ? 'G' : avatarHtml(title, getMemberPhotoUrl(peer?.uid, peer?.photoUrl))}</span>
@@ -5755,7 +5924,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
                       ${isMuted ? '<span class="chat-mute-label">Muted</span>' : ''}
                       ${c.isGroup ? '<span class="chat-count-pill">Group</span>' : renderPresenceHtml(peer)}
                     </span>
-                    <div class="chat-row-preview">${previewTickHtml}${escapeHtml(previewPrefix)}${escapeHtml(c.lastMessage || 'Start chatting')}</div>
+                    <div class="chat-row-preview">${previewHtml}</div>
                   </span>
                   <span class="chat-row-meta">
                     <small class="chat-row-time">${escapeHtml(formatTime(c.updatedAt))}</small>
