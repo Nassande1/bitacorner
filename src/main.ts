@@ -370,8 +370,13 @@ let autoReloadTimer: number | undefined;
 let autoReloadTickCount = 0;
 let pointerDownActive = false;
 let lastPointerUpMs = 0;
+let scrollActivityUntilMs = 0;
+let lastInboxRenderSignature = '';
 let lastPresenceTouchMs = 0;
 let seenNotifIds = new Set<string>();
+function markScrollActivity(): void {
+  scrollActivityUntilMs = Date.now() + 900;
+}
 let skippedLoginOnce = false;
 let onboardingCategoryDismissed = false;
 const PENDING_INVITE_STORAGE_KEY = 'bitacorner_pending_invite';
@@ -668,6 +673,7 @@ function cleanupChatSubscription(): void {
     chatMessagesUnsub = null;
   }
   refreshActiveChatTick = null;
+  lastInboxRenderSignature = '';
 }
 
 function cleanupNotificationsSubscription(): void {
@@ -1087,7 +1093,7 @@ function syncChatSummaryListeners(): void {
         } else {
           syncMyChatReceipt(c.id, msgs, false);
           syncTabBadges();
-          if (activeTab === 'Chat' && !activeChat && !pointerDownActive) {
+          if (activeTab === 'Chat' && !activeChat && !pointerDownActive && Date.now() >= scrollActivityUntilMs) {
             void renderMessages(searchInputEl.value, true);
           }
         }
@@ -1107,7 +1113,7 @@ function syncChatSummaryListeners(): void {
           refreshActiveChatTick?.();
         } else {
           syncTabBadges();
-          if (activeTab === 'Chat' && !activeChat && !pointerDownActive) {
+          if (activeTab === 'Chat' && !activeChat && !pointerDownActive && Date.now() >= scrollActivityUntilMs) {
             void renderMessages(searchInputEl.value, true);
           }
         }
@@ -4867,6 +4873,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
   cleanupChatSubscription();
 
   if (activeChat && currentUser) {
+    lastInboxRenderSignature = '';
     const chat = activeChat;
     const displayTitle = getChatDisplayTitle(chat);
     const peerProfile = getChatPeerProfile(chat);
@@ -4876,68 +4883,77 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     const initialTyping = getChatTypingStatus(chat, currentUser.uid);
 
     contentEl.innerHTML = `
-      <div class="chat-thread-header">
-        <div class="chat-thread-peer">
-          <button class="icon-btn" id="chat-back-btn" aria-label="Back to messages">←</button>
-          <span class="avatar-large" style="width:40px;height:40px;border-radius:50%;font-size:14px;flex:none">${chat.isGroup ? 'G' : avatarHtml(displayTitle, getMemberPhotoUrl(peerProfile?.uid, peerProfile?.photoUrl))}</span>
-          <div style="min-width:0">
-            ${
-              chat.isGroup
-                ? `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
-                    <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
-                    <div id="chat-group-subtitle" style="font-size:11px;color:var(--blue);font-weight:600">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : `${chat.participantIds.length} members · View ›`}</div>
-                   </button>`
-                : `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
-                    <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
-                    <div id="chat-peer-status" style="margin-top:2px">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : renderPresenceHtml(peerProfile)}</div>
-                   </button>`
-            }
+      <div class="chat-thread-shell">
+        <div class="chat-thread-header">
+          <div class="chat-thread-peer">
+            <button class="icon-btn" id="chat-back-btn" aria-label="Back to messages">←</button>
+            <span class="avatar-large" style="width:40px;height:40px;border-radius:50%;font-size:14px;flex:none">${chat.isGroup ? 'G' : avatarHtml(displayTitle, getMemberPhotoUrl(peerProfile?.uid, peerProfile?.photoUrl))}</span>
+            <div style="min-width:0">
+              ${
+                chat.isGroup
+                  ? `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
+                      <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
+                      <div id="chat-group-subtitle" style="font-size:11px;color:var(--blue);font-weight:600">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : `${chat.participantIds.length} members · View ›`}</div>
+                     </button>`
+                  : `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
+                      <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
+                      <div id="chat-peer-status" style="margin-top:2px">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : renderPresenceHtml(peerProfile)}</div>
+                     </button>`
+              }
+            </div>
+          </div>
+          <div class="chat-thread-actions">
+            <button type="button" class="btn btn-compact" id="chat-search-toggle-btn" title="Search conversation">Search</button>
+            <button type="button" class="btn btn-compact" id="chat-pin-toggle-btn">${isPinnedNow ? 'Unpin' : 'Pin'}</button>
+            <button type="button" class="btn btn-compact" id="chat-mute-toggle-btn">${isMutedNow ? 'Unmute' : 'Mute'}</button>
+            <button type="button" class="btn btn-compact" id="chat-create-meet-btn">+ Meet</button>
+            <button type="button" class="btn btn-compact" id="chat-share-place-btn">+ Place</button>
+            <button type="button" class="btn btn-compact" id="chat-share-drive-btn">+ Drive</button>
           </div>
         </div>
-        <div class="chat-thread-actions">
-          <button type="button" class="btn btn-compact" id="chat-search-toggle-btn" title="Search conversation">Search</button>
-          <button type="button" class="btn btn-compact" id="chat-pin-toggle-btn">${isPinnedNow ? 'Unpin' : 'Pin'}</button>
-          <button type="button" class="btn btn-compact" id="chat-mute-toggle-btn">${isMutedNow ? 'Unmute' : 'Mute'}</button>
-          <button type="button" class="btn btn-compact" id="chat-create-meet-btn">+ Meet</button>
-          <button type="button" class="btn btn-compact" id="chat-share-place-btn">+ Place</button>
-          <button type="button" class="btn btn-compact" id="chat-share-drive-btn">+ Drive</button>
+        <div id="chat-thread-search-bar" class="chat-thread-search-bar" style="display:none">
+          <input id="chat-thread-search-input" placeholder="Search messages in this chat...">
+          <button type="button" class="btn btn-compact" id="chat-thread-search-clear">Close</button>
         </div>
-      </div>
-      <div id="chat-thread-search-bar" class="chat-thread-search-bar" style="display:none">
-        <input id="chat-thread-search-input" placeholder="Search messages in this chat...">
-        <button type="button" class="btn btn-compact" id="chat-thread-search-clear">Close</button>
-      </div>
-      <div id="chat-messages-box" class="chat-thread">
-        <div class="empty" style="padding:24px">Loading messages...</div>
-      </div>
-      <div class="chat-compose-wrap">
-        <div id="chat-peer-typing-bar" class="chat-peer-typing-bar" style="display:${initialTyping ? 'flex' : 'none'}">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : ''}</div>
-        <div id="chat-suggest-strip" class="chat-suggest-strip" aria-label="Smart chat suggestions"></div>
-        <div id="chat-sticker-tray" class="chat-sticker-tray" style="display:none">
-          <div class="chat-emoji-row">
-            ${CHAT_QUICK_EMOJIS.map((em) => `<button type="button" class="chat-emoji-btn" data-quick-emoji="${em}">${em}</button>`).join('')}
+        <div id="chat-messages-box" class="chat-thread">
+          <div class="empty" style="padding:24px">Loading messages...</div>
+        </div>
+        <div class="chat-compose-wrap">
+          <div id="chat-peer-typing-bar" class="chat-peer-typing-bar" style="display:${initialTyping ? 'flex' : 'none'}">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : ''}</div>
+          <div id="chat-suggest-strip" class="chat-suggest-strip" aria-label="Smart chat suggestions"></div>
+          <div id="chat-sticker-tray" class="chat-sticker-tray" style="display:none">
+            <div class="chat-emoji-row">
+              ${CHAT_QUICK_EMOJIS.map((em) => `<button type="button" class="chat-emoji-btn" data-quick-emoji="${em}">${em}</button>`).join('')}
+            </div>
+            <div class="chat-sticker-grid">
+              ${CHAT_STICKER_LIST.map((st) => `<button type="button" class="chat-sticker-pick-btn" data-send-sticker="${escapeHtml(st.code)}">${st.emoji} ${escapeHtml(st.label)}</button>`).join('')}
+            </div>
           </div>
-          <div class="chat-sticker-grid">
-            ${CHAT_STICKER_LIST.map((st) => `<button type="button" class="chat-sticker-pick-btn" data-send-sticker="${escapeHtml(st.code)}">${st.emoji} ${escapeHtml(st.label)}</button>`).join('')}
+          <div id="chat-recording-bar" class="chat-recording-bar" style="display:none">
+            <span class="chat-recording-status"><span class="chat-recording-dot"></span> Recording <span id="chat-recording-timer">0:00</span></span>
+            <span style="display:flex;gap:8px">
+              <button type="button" class="btn btn-compact" id="chat-voice-cancel-btn">Cancel</button>
+              <button type="button" class="btn btn-compact primary" id="chat-voice-send-btn">Send Voice</button>
+            </span>
           </div>
+          <form id="chat-send-form" class="chat-compose">
+            <input id="chat-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
+            <button type="button" class="btn" id="chat-sticker-toggle-btn" style="padding:8px 10px;font-size:14px;flex:none" title="Emojis & Stickers" aria-label="Emojis and Stickers">😊</button>
+            <label for="chat-photo-input" class="btn" id="chat-photo-pick-btn" style="padding:8px 10px;font-size:13px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Send photo" aria-label="Send photo">📷</label>
+            <button type="button" class="btn" id="chat-voice-record-btn" style="padding:8px 10px;font-size:13px;flex:none" title="Record voice note" aria-label="Record voice note">🎙️</button>
+            <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" value="${escapeHtml(initialDraft)}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
+            <button class="btn primary" type="submit">Send</button>
+          </form>
+          <div id="chat-char-count" class="chat-char-count" style="display:none"></div>
         </div>
-        <div id="chat-recording-bar" class="chat-recording-bar" style="display:none">
-          <span class="chat-recording-status"><span class="chat-recording-dot"></span> Recording <span id="chat-recording-timer">0:00</span></span>
-          <span style="display:flex;gap:8px">
-            <button type="button" class="btn btn-compact" id="chat-voice-cancel-btn">Cancel</button>
-            <button type="button" class="btn btn-compact primary" id="chat-voice-send-btn">Send Voice</button>
-          </span>
-        </div>
-        <form id="chat-send-form" class="chat-compose">
-          <input id="chat-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
-          <button type="button" class="btn" id="chat-sticker-toggle-btn" style="padding:8px 10px;font-size:14px;flex:none" title="Emojis & Stickers" aria-label="Emojis and Stickers">😊</button>
-          <label for="chat-photo-input" class="btn" id="chat-photo-pick-btn" style="padding:8px 10px;font-size:13px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Send photo" aria-label="Send photo">📷</label>
-          <button type="button" class="btn" id="chat-voice-record-btn" style="padding:8px 10px;font-size:13px;flex:none" title="Record voice note" aria-label="Record voice note">🎙️</button>
-          <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" value="${escapeHtml(initialDraft)}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
-          <button class="btn primary" type="submit">Send</button>
-        </form>
-        <div id="chat-char-count" class="chat-char-count" style="display:none"></div>
       </div>`;
+
+    const chatBoxEl = document.getElementById('chat-messages-box');
+    if (chatBoxEl) {
+      chatBoxEl.addEventListener('scroll', markScrollActivity, { passive: true });
+      chatBoxEl.addEventListener('wheel', markScrollActivity, { passive: true });
+      chatBoxEl.addEventListener('touchmove', markScrollActivity, { passive: true });
+    }
 
     document.getElementById('chat-back-btn')?.addEventListener('click', () => {
       cleanupChatSubscription();
@@ -5183,8 +5199,10 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     let liveMessages: ChatMessageRecord[] = [];
     let pendingMessages: ChatMessageRecord[] = [];
     let threadSearchFilter = '';
+    let hasRenderedThreadOnce = false;
+    let lastThreadRenderSignature = '';
 
-    const renderChatThread = (scrollToBottom = true) => {
+    const renderChatThread = (scrollMode: boolean | 'force' = true) => {
       const box = document.getElementById('chat-messages-box');
       if (!box) return;
       const liveIds = new Set(liveMessages.map((m) => m.id));
@@ -5201,7 +5219,28 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
           )
         : allMerged;
 
+      const timeBucket = Math.floor(Date.now() / 30_000);
+      const threadSignature = `${chat.id}|${cleanFilter}|${timeBucket}|${chat.lastMessage}|${merged
+        .map(
+          (m) =>
+            `${m.id}:${m.senderUid === currentUser?.uid ? getMessageDeliveryStatus(m, chat.id) : ''}`
+        )
+        .join(',')}`;
+
+      if (scrollMode === false && hasRenderedThreadOnce) {
+        if (threadSignature === lastThreadRenderSignature) return;
+        const hasPlayingAudio = Array.from(box.querySelectorAll('audio')).some((a) => !a.paused);
+        if (hasPlayingAudio) return;
+      }
+
+      const prevScrollTop = box.scrollTop;
+      const wasNearBottom =
+        !hasRenderedThreadOnce ||
+        box.scrollHeight - box.scrollTop - box.clientHeight < 100;
+
       if (!merged.length) {
+        lastThreadRenderSignature = threadSignature;
+        hasRenderedThreadOnce = true;
         if (cleanFilter) {
           box.innerHTML = `<div class="empty" style="padding:24px"><p>No messages match "${escapeHtml(threadSearchFilter)}".</p></div>`;
           return;
@@ -5272,12 +5311,18 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
           }
         });
       });
-      if (scrollToBottom && !cleanFilter) {
-        const lastBubble = box.lastElementChild;
-        if (lastBubble instanceof HTMLElement) {
-          lastBubble.scrollIntoView({ behavior: 'smooth', block: 'end' });
-        }
+
+      lastThreadRenderSignature = threadSignature;
+      const shouldScrollBottom =
+        !cleanFilter &&
+        (scrollMode === 'force' ||
+          (scrollMode === true && (wasNearBottom || !hasRenderedThreadOnce)));
+      if (shouldScrollBottom) {
+        box.scrollTop = box.scrollHeight;
+      } else if (hasRenderedThreadOnce) {
+        box.scrollTop = prevScrollTop;
       }
+      hasRenderedThreadOnce = true;
       renderChatSuggestionsStrip();
     };
 
@@ -5490,18 +5535,18 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       } else {
         threadSearchFilter = '';
         if (threadSearchInput) threadSearchInput.value = '';
-        renderChatThread(true);
+        renderChatThread('force');
       }
     });
     document.getElementById('chat-thread-search-clear')?.addEventListener('click', () => {
       if (searchBar) searchBar.style.display = 'none';
       threadSearchFilter = '';
       if (threadSearchInput) threadSearchInput.value = '';
-      renderChatThread(true);
+      renderChatThread('force');
     });
     threadSearchInput?.addEventListener('input', () => {
       threadSearchFilter = threadSearchInput.value;
-      renderChatThread(false);
+      renderChatThread(true);
     });
 
     const stickerTray = document.getElementById('chat-sticker-tray');
@@ -5806,7 +5851,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       if (charCountEl) charCountEl.style.display = 'none';
       renderChatSuggestionsStrip();
       pendingMessages.push(optimistic);
-      renderChatThread(true);
+      renderChatThread('force');
       if (submitBtn) submitBtn.disabled = true;
 
       try {
@@ -5874,6 +5919,31 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       const title = getChatDisplayTitle(c);
       return !q || `${title} ${c.participantSummary} ${c.lastMessage}`.toLowerCase().includes(q);
     });
+
+  const inboxTimeBucket = Math.floor(Date.now() / 30_000);
+  const inboxSignature = `${activeChatInboxFilter}|${q}|${inboxTimeBucket}|${visibleChats.length}|${unreadChatsCount}|${filtered
+    .map((c) => {
+      const counts = getChatCounts(c);
+      const typingLabel = getChatTypingStatus(c, currentUser?.uid)?.label ?? '';
+      const draftVal = getChatDraft(currentUser?.uid, c.id).trim();
+      const chatMsgs = chatMessagesMap.get(c.id) ?? [];
+      const latestMsg = chatMsgs.reduce<ChatMessageRecord | null>((latest, m) => {
+        if (!latest) return m;
+        return getTimestampMs(m.createdAt) >= getTimestampMs(latest.createdAt) ? m : latest;
+      }, null);
+      const delivery =
+        !typingLabel && !draftVal && latestMsg && latestMsg.senderUid === currentUser?.uid
+          ? getMessageDeliveryStatus(latestMsg, c.id)
+          : '';
+      return `${c.id}:${c.updatedAt?.seconds ?? 0}:${counts.unreadCount}:${counts.totalMessages}:${pinnedSet.has(c.id) ? 1 : 0}:${mutedSet.has(c.id) ? 1 : 0}:${typingLabel}:${draftVal}:${delivery}:${c.lastMessage}`;
+    })
+    .join(';')}`;
+
+  if (skipFetch && inboxSignature === lastInboxRenderSignature) {
+    return;
+  }
+
+  const prevScrollY = window.scrollY;
 
   const emptySubtext =
     activeChatInboxFilter === 'unread'
@@ -5962,14 +6032,21 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></div><h2>${activeChatInboxFilter === 'all' ? 'No conversations yet' : 'Nothing here yet'}</h2><p>${emptySubtext}</p></div>`
     }`;
 
+  lastInboxRenderSignature = inboxSignature;
+  if (skipFetch && prevScrollY > 0) {
+    window.scrollTo({ top: prevScrollY, behavior: 'instant' as ScrollBehavior });
+  }
+
   document.getElementById('new-direct-chat-btn')?.addEventListener('click', openNewDirectChatModal);
   document.getElementById('new-group-btn')?.addEventListener('click', openCreateGroupModal);
   document.getElementById('inbox-mark-all-read')?.addEventListener('click', () => {
     unreadChats.forEach((c) => markChatAsRead(c));
     toast('All conversations marked read');
+    lastInboxRenderSignature = '';
     void renderMessages(searchInputEl.value, true);
   });
   document.getElementById('messages-refresh')?.addEventListener('click', () => {
+    lastInboxRenderSignature = '';
     void renderMessages(searchInputEl.value);
   });
   contentEl.querySelectorAll<HTMLButtonElement>('[data-inbox-filter]').forEach((btn) => {
@@ -5977,6 +6054,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       const next = btn.dataset.inboxFilter as 'all' | 'direct' | 'groups' | 'unread';
       if (!next || next === activeChatInboxFilter) return;
       activeChatInboxFilter = next;
+      lastInboxRenderSignature = '';
       void renderMessages(searchInputEl.value, true);
     });
   });
@@ -5986,6 +6064,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       if (found) {
         markChatAsRead(found);
         activeChat = found;
+        lastInboxRenderSignature = '';
         void renderMessages();
       }
     });
@@ -7612,6 +7691,7 @@ async function renderCurrentView(): Promise<void> {
 }
 
 async function showTab(tab: TabName): Promise<void> {
+  lastInboxRenderSignature = '';
   if (tab !== 'Chat') {
     cleanupChatSubscription();
     activeChat = null;
@@ -7650,7 +7730,9 @@ function runOneSecondLiveTick(): void {
   autoReloadTickCount += 1;
   maybeTouchPresence(false);
 
-  if (pointerDownActive || Date.now() - lastPointerUpMs < 350) return;
+  if (pointerDownActive || Date.now() - lastPointerUpMs < 400 || Date.now() < scrollActivityUntilMs) {
+    return;
+  }
   if (overlayEl.classList.contains('show') || document.getElementById('detailpage')) return;
 
   const activeEl = document.activeElement;
@@ -7718,6 +7800,9 @@ document.addEventListener('pointercancel', () => {
   pointerDownActive = false;
   lastPointerUpMs = Date.now();
 });
+window.addEventListener('scroll', markScrollActivity, { passive: true });
+window.addEventListener('wheel', markScrollActivity, { passive: true });
+window.addEventListener('touchmove', markScrollActivity, { passive: true });
 
 document.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) => {
   btn.addEventListener('click', () => {

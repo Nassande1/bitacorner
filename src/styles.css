@@ -1965,11 +1965,36 @@ textarea {
    CHAT, TIMELINE, POSTS, VIDEO & MAPS
    ========================================================================== */
 
+.chat-thread-shell {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 208px);
+  min-height: 320px;
+}
+
+@media (min-width: 960px) {
+  .chat-thread-shell {
+    height: calc(100dvh - 210px);
+    min-height: 380px;
+  }
+}
+
 .chat-thread {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 0 18px;
+  padding: 12px 4px 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+}
+
+.chat-list-stack {
+  touch-action: pan-y;
 }
 
 .bubble {
@@ -3376,6 +3401,23 @@ textarea {
   margin-top: 10px;
   border-top: 1px solid var(--line-soft);
   padding: 8px 0;
+}
+
+.chat-thread-shell .chat-thread-header {
+  flex: none;
+  margin-bottom: 0;
+}
+
+.chat-thread-shell .chat-thread-search-bar {
+  flex: none;
+}
+
+.chat-thread-shell .chat-compose-wrap {
+  position: static;
+  bottom: auto;
+  flex: none;
+  margin-top: 0;
+  padding: 8px 0 2px;
 }
 
 .chat-compose-wrap .chat-compose {
