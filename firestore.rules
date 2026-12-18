@@ -133,6 +133,13 @@ service cloud.firestore {
         && url.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$');
     }
 
+    function isValidMediaAudioUrl(url) {
+      return url is string
+        && url.size() >= 20
+        && url.size() <= 480000
+        && url.matches('^data:audio/(webm|mp4|mpeg|ogg|wav);base64,[A-Za-z0-9+/=]+$');
+    }
+
     // Validation Blueprint: Post (/posts/{postId})
     function isValidPost(data) {
       return data.keys().hasAll(['authorUid', 'authorName', 'authorUsername', 'text', 'visibility', 'createdAt', 'updatedAt'])
@@ -194,15 +201,17 @@ service cloud.firestore {
     // Validation Blueprint: ChatMessage (/chats/{chatId}/messages/{messageId})
     function isValidChatMessage(data, chatId) {
       return data.keys().hasAll(['chatId', 'senderUid', 'senderUsername', 'text', 'createdAt'])
-        && data.keys().hasOnly(['chatId', 'senderUid', 'senderUsername', 'text', 'imageDataUrl', 'createdAt'])
+        && data.keys().hasOnly(['chatId', 'senderUid', 'senderUsername', 'text', 'imageDataUrl', 'audioDataUrl', 'audioDurationSec', 'createdAt'])
         && isValidId(data.chatId)
         && data.chatId == chatId
         && isValidId(data.senderUid)
         && data.senderUid == request.auth.uid
         && isValidUsername(data.senderUsername)
         && data.text is string && data.text.size() <= 500
-        && (data.text.size() >= 1 || ('imageDataUrl' in data && isValidMediaImageUrl(data.imageDataUrl)))
+        && (data.text.size() >= 1 || ('imageDataUrl' in data && isValidMediaImageUrl(data.imageDataUrl)) || ('audioDataUrl' in data && isValidMediaAudioUrl(data.audioDataUrl)))
         && (!('imageDataUrl' in data) || isValidMediaImageUrl(data.imageDataUrl))
+        && (!('audioDataUrl' in data) || isValidMediaAudioUrl(data.audioDataUrl))
+        && (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 1 && data.audioDurationSec <= 120))
         && data.createdAt is timestamp;
     }
 

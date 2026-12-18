@@ -17,6 +17,9 @@ export const AVATAR_DATA_URL_MAX = 32000;
 export const AVATAR_DATA_URL_REGEX = /^data:image\/(jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 export const MEDIA_IMAGE_DATA_URL_MAX = 260000;
 export const MEDIA_IMAGE_DATA_URL_REGEX = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
+export const MEDIA_AUDIO_DATA_URL_MAX = 480000;
+export const MEDIA_AUDIO_DATA_URL_REGEX = /^data:audio\/(webm|mp4|mpeg|ogg|wav);base64,[A-Za-z0-9+/=]+$/;
+export const AUDIO_MAX_DURATION_SEC = 120;
 export const COMMENT_MAX = 300;
 export const MEETUP_TITLE_MAX = 80;
 export const MEETUP_DESC_MAX = 300;
@@ -90,6 +93,12 @@ export function isValidMediaImageUrl(value: string | null | undefined): boolean 
   const trimmed = (value ?? '').trim();
   if (!trimmed || trimmed.length < 20 || trimmed.length > MEDIA_IMAGE_DATA_URL_MAX) return false;
   return MEDIA_IMAGE_DATA_URL_REGEX.test(trimmed);
+}
+
+export function isValidMediaAudioUrl(value: string | null | undefined): boolean {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed || trimmed.length < 20 || trimmed.length > MEDIA_AUDIO_DATA_URL_MAX) return false;
+  return MEDIA_AUDIO_DATA_URL_REGEX.test(trimmed);
 }
 
 export function isValidVideoStreamUrl(value: string | null | undefined): boolean {

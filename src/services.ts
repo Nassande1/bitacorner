@@ -56,6 +56,8 @@ import {
   VIDEO_MIME_REGEX,
   VIDEO_URL_MAX,
   VIDEO_URL_REGEX,
+  AUDIO_MAX_DURATION_SEC,
+  isValidMediaAudioUrl,
   isValidMediaImageUrl,
   sanitizeName,
   sanitizeUsername,
@@ -215,6 +217,8 @@ export interface ChatMessageRecord {
   senderUsername: string;
   text: string;
   imageDataUrl?: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
   createdAt?: TimestampLike;
   pending?: boolean;
 }
@@ -1671,12 +1675,23 @@ export async function sendChatMessage(
   chat: ChatRecord,
   sender: PublicProfile,
   text: string,
-  imageDataUrl?: string | null
+  imageDataUrl?: string | null,
+  audioDataUrl?: string | null,
+  audioDurationSec?: number | null
 ): Promise<string | null> {
   const clean = text.trim().slice(0, CHAT_MESSAGE_MAX);
   const cleanImage = (imageDataUrl ?? '').trim();
   const hasImage = isValidMediaImageUrl(cleanImage);
-  if (!clean && !hasImage) return null;
+  const cleanAudio = (audioDataUrl ?? '').trim();
+  const hasAudio = isValidMediaAudioUrl(cleanAudio);
+  const safeDuration =
+    hasAudio && typeof audioDurationSec === 'number' && Number.isFinite(audioDurationSec)
+      ? Math.max(1, Math.min(AUDIO_MAX_DURATION_SEC, Math.round(audioDurationSec)))
+      : hasAudio
+      ? 1
+      : undefined;
+
+  if (!clean && !hasImage && !hasAudio) return null;
 
   const payload: Record<string, unknown> = {
     chatId: chat.id,
@@ -1688,8 +1703,14 @@ export async function sendChatMessage(
   if (hasImage) {
     payload.imageDataUrl = cleanImage;
   }
+  if (hasAudio) {
+    payload.audioDataUrl = cleanAudio;
+    if (safeDuration !== undefined) {
+      payload.audioDurationSec = safeDuration;
+    }
+  }
 
-  const previewSummary = clean || (hasImage ? 'Photo' : '');
+  const previewSummary = clean || (hasAudio ? `Voice note (${safeDuration ?? 1}s)` : hasImage ? 'Photo' : '');
   try {
     const msgRef = await addDoc(collection(db, 'chats', chat.id, 'messages'), payload);
     await updateDoc(doc(db, 'chats', chat.id), {

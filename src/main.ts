@@ -58,6 +58,12 @@ import {
   triggerNativePwaInstall,
 } from './pwa';
 import {
+  buildChatSuggestions,
+  buildSearchSuggestions,
+  buildSuggestedPeople,
+  type SuggestionProfileInput,
+} from './suggestions';
+import {
   acceptInvitation,
   addPostComment,
   blockUser,
@@ -168,6 +174,7 @@ import {
   formatVideoDuration,
   INVITE_MESSAGE_MAX,
   isValidDisplayPhotoUrl,
+  isValidMediaAudioUrl,
   isValidMediaImageUrl,
   isValidVideoStreamUrl,
   MEDIA_IMAGE_DATA_URL_MAX,
@@ -331,9 +338,11 @@ let activeAccountSubtab: AccountSubtab = initialRoute.accountSubtab;
 let activeWalletSubtab: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw' = 'Transactions';
 let activeRequestSubtab: 'All' | 'Incoming' | 'Outgoing' = 'All';
 let activeFeedFilter: 'all' | 'public' | 'followers' | 'mine' | 'meetups' = 'all';
+let activeChatInboxFilter: 'all' | 'direct' | 'groups' | 'unread' = 'all';
 let activeChat: ChatRecord | null = null;
 let chatMessagesUnsub: Unsubscribe | null = null;
 let refreshActiveChatTick: (() => void) | null = null;
+let activeVoiceRecorderCleanup: (() => void) | null = null;
 let notificationsUnsub: Unsubscribe | null = null;
 let publicProfilesUnsub: Unsubscribe | null = null;
 let avatarsUnsub: Unsubscribe | null = null;
@@ -501,6 +510,7 @@ const contentEl = document.getElementById('content') as HTMLElement;
 const topbarEl = document.getElementById('topbar') as HTMLElement;
 const searchWrapEl = document.getElementById('searchwrap') as HTMLElement;
 const searchInputEl = document.getElementById('search') as HTMLInputElement;
+const searchSuggestEl = document.getElementById('search-suggest-dropdown') as HTMLElement | null;
 const overlayEl = document.getElementById('overlay') as HTMLElement;
 const modalBodyEl = document.getElementById('modal-body') as HTMLElement;
 const loginScreenEl = document.getElementById('login-screen') as HTMLElement;
@@ -639,6 +649,10 @@ function applyLocalizedStaticChrome(): void {
 }
 
 function cleanupChatSubscription(): void {
+  if (activeVoiceRecorderCleanup) {
+    activeVoiceRecorderCleanup();
+    activeVoiceRecorderCleanup = null;
+  }
   if (chatMessagesUnsub) {
     chatMessagesUnsub();
     chatMessagesUnsub = null;
@@ -2438,8 +2452,15 @@ function startNotificationListener(uid: string): void {
   notificationsUnsub = subscribeNotifications(uid, (items) => {
     notificationsList = items;
     if (!initialLoad && getBrowserNotificationPermission() === 'granted') {
+      const mutedChatIds = getChatPrefSet('muted', uid);
       for (const n of items) {
         if (!n.read && !seenNotifIds.has(n.id) && isNotificationAllowedBySettings(n)) {
+          if (n.type === 'message') {
+            const directChat = chatsList.find(
+              (c) => !c.isGroup && c.participantIds.includes(n.actorUid)
+            );
+            if (directChat && mutedChatIds.has(directChat.id)) continue;
+          }
           try {
             new Notification('Bitacorner', { body: n.text });
           } catch {
@@ -2518,7 +2539,19 @@ function isBlockedUid(targetUid: string): boolean {
   return blocksList.some((b) => b.blockedUid === targetUid);
 }
 
-function renderPersonCardHtml(p: PublicProfile): string {
+function toSuggestionProfile(p: PublicProfile): SuggestionProfileInput {
+  return {
+    uid: p.uid,
+    name: p.name,
+    username: p.username,
+    bio: p.bio,
+    category: p.category,
+    availableToTalk: p.availableToTalk,
+    updatedAtSeconds: p.updatedAt?.seconds,
+  };
+}
+
+function renderPersonCardHtml(p: PublicProfile, suggestReason?: string): string {
   const active = isFollowingUid(p.uid);
   const isMe = p.uid === currentUser?.uid;
   return `
@@ -2530,6 +2563,7 @@ function renderPersonCardHtml(p: PublicProfile): string {
         <span class="handle-short">@${escapeHtml(p.username)}</span>
       </div>
       <div class="bio-short">${escapeHtml(p.bio || p.category || 'Bitacorner member')}</div>
+      ${suggestReason ? `<div class="person-suggest-reason">${escapeHtml(suggestReason)}</div>` : ''}
       <div class="person-actions">
         <span class="price">${escapeHtml(p.priceLabel || 'Free')}</span>
         ${
@@ -2878,7 +2912,7 @@ function renderSearch(queryText = ''): void {
       </div>
       ${
         subset.length
-          ? `<div class="members-grid">${subset.map(renderPersonCardHtml).join('')}</div>`
+          ? `<div class="members-grid">${subset.map((p) => renderPersonCardHtml(p)).join('')}</div>`
           : `<div class="empty"><h2>No members yet</h2><p>${activeSearchFilterMode === 'following' ? 'Follow members from Search to see them here.' : `No members in ${escapeHtml(modeTitle)} yet.`}</p></div>`
       }`;
   } else if (!q) {
@@ -2999,10 +3033,26 @@ function renderSearch(queryText = ''): void {
           </select>
         </div>`;
 
+      const suggestedPeople = buildSuggestedPeople({
+        self: publicProfile ? toSuggestionProfile(publicProfile) : null,
+        candidates: visible.map(toSuggestionProfile),
+        followingUids: followedSet,
+        blockedUids: new Set(blocksList.map((b) => b.blockedUid)),
+        limit: 6,
+      });
+      if (suggestedPeople.length) {
+        html += `<section class="section"><div class="section-head"><h2>Suggested for You</h2></div><div class="horizontal">${suggestedPeople
+          .map((m) => {
+            const prof = visible.find((v) => v.uid === m.profile.uid);
+            return prof ? renderPersonCardHtml(prof, m.reason) : '';
+          })
+          .join('')}</div></section>`;
+      }
+
       if (myCategory) {
         const myCatList = visible.filter((p) => p.category === myCategory);
         if (myCatList.length) {
-          html += `<section class="section"><div class="section-head"><h2>${escapeHtml(t('yourCategoryTitle'))} · ${escapeHtml(myCategory)}</h2><button class="more" data-cat="${escapeHtml(myCategory)}">More ›</button></div><div class="horizontal">${myCatList.slice(0, 5).map(renderPersonCardHtml).join('')}</div></section>`;
+          html += `<section class="section"><div class="section-head"><h2>${escapeHtml(t('yourCategoryTitle'))} · ${escapeHtml(myCategory)}</h2><button class="more" data-cat="${escapeHtml(myCategory)}">More ›</button></div><div class="horizontal">${myCatList.slice(0, 5).map((p) => renderPersonCardHtml(p)).join('')}</div></section>`;
         }
       }
 
@@ -3010,26 +3060,26 @@ function renderSearch(queryText = ''): void {
         .filter((p) => p.uid !== currentUser?.uid && p.availableToTalk)
         .sort((a, b) => (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0));
       if (activeMembers.length) {
-        html += `<section class="section"><div class="section-head"><h2>${escapeHtml(t('activeMembersTitle'))}</h2></div><div class="horizontal">${activeMembers.slice(0, 8).map(renderPersonCardHtml).join('')}</div></section>`;
+        html += `<section class="section"><div class="section-head"><h2>${escapeHtml(t('activeMembersTitle'))}</h2></div><div class="horizontal">${activeMembers.slice(0, 8).map((p) => renderPersonCardHtml(p)).join('')}</div></section>`;
       }
 
       const followedProfiles = visible.filter((p) => followedSet.has(p.uid));
       if (followedProfiles.length) {
-        html += `<section class="section"><div class="section-head"><h2>Following Activity</h2><button class="more" data-cat="Following Activity">More ›</button></div><div class="horizontal">${followedProfiles.slice(0, 5).map(renderPersonCardHtml).join('')}</div></section>`;
+        html += `<section class="section"><div class="section-head"><h2>Following Activity</h2><button class="more" data-cat="Following Activity">More ›</button></div><div class="horizontal">${followedProfiles.slice(0, 5).map((p) => renderPersonCardHtml(p)).join('')}</div></section>`;
       }
 
       CATEGORIES.filter((c) => c !== 'Following Activity' && c !== myCategory).forEach((cat) => {
         const list = visible.filter((p) => p.category === cat);
         if (!list.length) return;
-        html += `<section class="section"><div class="section-head"><h2>${escapeHtml(cat)}</h2><button class="more" data-cat="${escapeHtml(cat)}">More ›</button></div><div class="horizontal">${list.slice(0, 5).map(renderPersonCardHtml).join('')}</div></section>`;
+        html += `<section class="section"><div class="section-head"><h2>${escapeHtml(cat)}</h2><button class="more" data-cat="${escapeHtml(cat)}">More ›</button></div><div class="horizontal">${list.slice(0, 5).map((p) => renderPersonCardHtml(p)).join('')}</div></section>`;
       });
 
-      html += `<section class="section"><div class="section-head"><h2>All Members (${visible.length})</h2>${visible.length > 10 ? '<button class="more" data-cat="__ALL__">More ›</button>' : ''}</div><div class="horizontal">${visible.slice(0, 10).map(renderPersonCardHtml).join('')}</div></section>`;
+      html += `<section class="section"><div class="section-head"><h2>All Members (${visible.length})</h2>${visible.length > 10 ? '<button class="more" data-cat="__ALL__">More ›</button>' : ''}</div><div class="horizontal">${visible.slice(0, 10).map((p) => renderPersonCardHtml(p)).join('')}</div></section>`;
     }
   } else {
     html = `<div class="section-head"><h2>${visible.length} ${visible.length === 1 ? 'person' : 'people'} found</h2></div>`;
     if (visible.length) {
-      html += `<div class="members-grid">${visible.map(renderPersonCardHtml).join('')}</div>`;
+      html += `<div class="members-grid">${visible.map((p) => renderPersonCardHtml(p)).join('')}</div>`;
     } else {
       html += `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div><h2>No people found</h2><p>Try searching another name, username or topic.</p></div>`;
     }
@@ -4460,20 +4510,106 @@ function getChatDisplayTitle(chat: ChatRecord): string {
   return chat.title || 'Conversation';
 }
 
-function renderChatMessageContentHtml(text: string, imageDataUrl?: string): string {
+const CHAT_STICKER_LIST: Array<{ code: string; emoji: string; label: string }> = [
+  { code: '[Sticker]Hello!', emoji: '👋', label: 'Hello!' },
+  { code: '[Sticker]Thank you!', emoji: '🙏', label: 'Thank you!' },
+  { code: '[Sticker]On my way!', emoji: '🏃', label: 'On my way!' },
+  { code: '[Sticker]Great job!', emoji: '🎉', label: 'Great job!' },
+  { code: '[Sticker]Let us talk!', emoji: '💬', label: "Let's talk!" },
+  { code: '[Sticker]Deal!', emoji: '🤝', label: 'Deal!' },
+];
+
+const CHAT_QUICK_EMOJIS = ['👍', '❤️', '😂', '🔥', '🙏', '🎉', '👏', '🤝', '💡', '✨', '💯', '😍'];
+
+function getChatPrefSet(kind: 'pinned' | 'muted', uid: string | undefined): Set<string> {
+  if (!uid) return new Set();
+  try {
+    const raw = localStorage.getItem(`bitacorner_chat_${kind}_${uid}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function toggleChatPrefFlag(kind: 'pinned' | 'muted', uid: string | undefined, chatId: string): boolean {
+  if (!uid) return false;
+  const set = getChatPrefSet(kind, uid);
+  let nextState = false;
+  if (set.has(chatId)) {
+    set.delete(chatId);
+    nextState = false;
+  } else {
+    set.add(chatId);
+    nextState = true;
+  }
+  try {
+    localStorage.setItem(`bitacorner_chat_${kind}_${uid}`, JSON.stringify(Array.from(set)));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return nextState;
+}
+
+function normalizeRecordedAudioDataUrl(rawDataUrl: string): string {
+  const commaIdx = rawDataUrl.indexOf(',');
+  if (commaIdx < 0) return '';
+  const header = rawDataUrl.slice(0, commaIdx).toLowerCase();
+  const base64 = rawDataUrl.slice(commaIdx + 1).replace(/\s+/g, '');
+  let subtype = 'webm';
+  if (header.includes('audio/mp4') || header.includes('audio/aac') || header.includes('audio/x-m4a')) {
+    subtype = 'mp4';
+  } else if (header.includes('audio/ogg')) {
+    subtype = 'ogg';
+  } else if (header.includes('audio/mpeg') || header.includes('audio/mp3')) {
+    subtype = 'mpeg';
+  } else if (header.includes('audio/wav')) {
+    subtype = 'wav';
+  }
+  return `data:audio/${subtype};base64,${base64}`;
+}
+
+function renderChatMessageContentHtml(
+  text: string,
+  imageDataUrl?: string,
+  audioDataUrl?: string,
+  audioDurationSec?: number
+): string {
   const parts: string[] = [];
   if (isValidMediaImageUrl(imageDataUrl)) {
     parts.push(
       `<img class="chat-photo" src="${escapeHtml(imageDataUrl!)}" alt="Chat photo" loading="lazy" data-lightbox-img="${escapeHtml(imageDataUrl!)}" data-lightbox-caption="Chat photo">`
     );
   }
+  if (isValidMediaAudioUrl(audioDataUrl)) {
+    const durLabel =
+      typeof audioDurationSec === 'number' && audioDurationSec > 0
+        ? formatVideoDuration(audioDurationSec)
+        : 'Voice';
+    parts.push(`
+      <div class="chat-voice-card">
+        <div class="chat-voice-head">
+          <span>🎙️ Voice Note</span>
+          <span>${escapeHtml(durLabel)}</span>
+        </div>
+        <audio controls preload="metadata" src="${escapeHtml(audioDataUrl!)}"></audio>
+      </div>`);
+  }
   const cleanText = (text || '').trim();
   if (cleanText) {
     const meetMatch = cleanText.match(/^Google Meet link:\s*(https:\/\/meet\.google\.com\/[^\s]+)$/i);
     const placeMatch = cleanText.match(/^Meetup location:\s*(.+)$/);
     const driveMatch = cleanText.match(/^Drive file:\s*(.+?)\s*\|\s*(https:\/\/(?:drive|docs)\.google\.com\/[^\s]+)$/i);
+    const matchedSticker = CHAT_STICKER_LIST.find((s) => s.code === cleanText);
 
-    if (meetMatch) {
+    if (matchedSticker) {
+      parts.push(`
+        <div class="chat-sticker-card">
+          <span style="font-size:24px;line-height:1">${matchedSticker.emoji}</span>
+          <span>${escapeHtml(matchedSticker.label)}</span>
+        </div>`);
+    } else if (meetMatch) {
       parts.push(`
         <div class="chat-card">
           <div class="chat-card-title">Google Meet Room</div>
@@ -4502,6 +4638,113 @@ function renderChatMessageContentHtml(text: string, imageDataUrl?: string): stri
   return parts.join('');
 }
 
+function formatMessageDayLabel(createdAt: Parameters<typeof getTimestampMs>[0]): string {
+  const ms = getTimestampMs(createdAt);
+  if (!ms) return 'Today';
+  const msgDate = new Date(ms);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfMsg = new Date(msgDate.getFullYear(), msgDate.getMonth(), msgDate.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfMsg) / 86_400_000);
+  if (diffDays <= 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return msgDate.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: msgDate.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
+  });
+}
+
+function openNewDirectChatModal(): void {
+  if (!currentUser || !publicProfile) {
+    requireSignedInModal('start a private chat');
+    return;
+  }
+  const candidates = publicProfiles
+    .filter((p) => p.uid !== currentUser?.uid && !isBlockedUid(p.uid))
+    .sort((a, b) => {
+      const aFollow = isFollowingUid(a.uid) ? 1 : 0;
+      const bFollow = isFollowingUid(b.uid) ? 1 : 0;
+      if (aFollow !== bFollow) return bFollow - aFollow;
+      const aOnline = getPresenceInfo(a).dotClass === 'online' ? 1 : 0;
+      const bOnline = getPresenceInfo(b).dotClass === 'online' ? 1 : 0;
+      if (aOnline !== bOnline) return bOnline - aOnline;
+      return a.name.localeCompare(b.name);
+    });
+
+  if (!candidates.length) {
+    toast('No other members available yet');
+    return;
+  }
+
+  openModal(`
+    <h2>New Private Chat</h2>
+    <p>Pick a member to open a private 1-on-1 conversation.</p>
+    <input id="new-chat-search-input" class="new-chat-search" placeholder="Search name, @username, or category...">
+    <div id="new-chat-list" class="new-chat-list"></div>
+  `);
+
+  const searchInput = document.getElementById('new-chat-search-input') as HTMLInputElement | null;
+  const listEl = document.getElementById('new-chat-list');
+
+  const renderCandidates = (qText: string) => {
+    if (!listEl) return;
+    const cleanQ = qText.trim().toLowerCase();
+    const matched = candidates.filter(
+      (c) =>
+        !cleanQ ||
+        `${c.name} ${c.username} ${c.category || ''}`.toLowerCase().includes(cleanQ)
+    );
+    if (!matched.length) {
+      listEl.innerHTML = `<p style="font-size:12px;color:var(--muted);text-align:center;padding:18px 8px">No matching members found.</p>`;
+      return;
+    }
+    listEl.innerHTML = matched
+      .slice(0, 40)
+      .map((c) => {
+        const photo = getMemberPhotoUrl(c.uid, c.photoUrl);
+        return `
+          <button type="button" class="new-chat-row" data-start-dm-uid="${escapeHtml(c.uid)}">
+            <span style="display:flex;align-items:center;gap:10px;min-width:0">
+              <span class="avatar-inline">${avatarHtml(c.name, photo)}</span>
+              <span style="min-width:0">
+                <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(c.name)}</b>
+                <small style="color:var(--muted)">@${escapeHtml(c.username)}${c.category ? ` · ${escapeHtml(c.category)}` : ''}</small>
+              </span>
+            </span>
+            <span style="flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:2px">
+              ${renderPresenceHtml(c)}
+              <small style="color:var(--emerald-deep);font-weight:700">Message ›</small>
+            </span>
+          </button>`;
+      })
+      .join('');
+
+    listEl.querySelectorAll<HTMLButtonElement>('[data-start-dm-uid]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!currentUser || !publicProfile) return;
+        const targetUid = btn.dataset.startDmUid;
+        const target = candidates.find((p) => p.uid === targetUid);
+        if (!target) return;
+        btn.disabled = true;
+        try {
+          const chatId = await startOrOpenDirectChat(publicProfile, target);
+          chatsList = await fetchMyChats(currentUser.uid);
+          activeChat = chatsList.find((c) => c.id === chatId) ?? null;
+          closeModal();
+          await renderMessages();
+        } catch (err) {
+          btn.disabled = false;
+          toast(err instanceof Error ? err.message : 'Could not open private chat');
+        }
+      });
+    });
+  };
+
+  renderCandidates('');
+  searchInput?.addEventListener('input', () => renderCandidates(searchInput.value));
+}
+
 async function renderMessages(queryText = '', skipFetch = false): Promise<void> {
   cleanupChatSubscription();
 
@@ -4509,6 +4752,8 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     const chat = activeChat;
     const displayTitle = getChatDisplayTitle(chat);
     const peerProfile = getChatPeerProfile(chat);
+    const isPinnedNow = getChatPrefSet('pinned', currentUser.uid).has(chat.id);
+    const isMutedNow = getChatPrefSet('muted', currentUser.uid).has(chat.id);
 
     contentEl.innerHTML = `
       <div class="chat-thread-header">
@@ -4530,25 +4775,67 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
           </div>
         </div>
         <div class="chat-thread-actions">
+          <button type="button" class="btn btn-compact" id="chat-search-toggle-btn" title="Search conversation">Search</button>
+          <button type="button" class="btn btn-compact" id="chat-pin-toggle-btn">${isPinnedNow ? 'Unpin' : 'Pin'}</button>
+          <button type="button" class="btn btn-compact" id="chat-mute-toggle-btn">${isMutedNow ? 'Unmute' : 'Mute'}</button>
           <button type="button" class="btn btn-compact" id="chat-create-meet-btn">+ Meet</button>
           <button type="button" class="btn btn-compact" id="chat-share-place-btn">+ Place</button>
           <button type="button" class="btn btn-compact" id="chat-share-drive-btn">+ Drive</button>
         </div>
       </div>
+      <div id="chat-thread-search-bar" class="chat-thread-search-bar" style="display:none">
+        <input id="chat-thread-search-input" placeholder="Search messages in this chat...">
+        <button type="button" class="btn btn-compact" id="chat-thread-search-clear">Close</button>
+      </div>
       <div id="chat-messages-box" class="chat-thread">
         <div class="empty" style="padding:24px">Loading messages...</div>
       </div>
-      <form id="chat-send-form" class="chat-compose">
-        <input id="chat-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
-        <label for="chat-photo-input" class="btn" id="chat-photo-pick-btn" style="padding:8px 11px;font-size:12px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Send photo" aria-label="Send photo">📷</label>
-        <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
-        <button class="btn primary" type="submit">Send</button>
-      </form>`;
+      <div class="chat-compose-wrap">
+        <div id="chat-suggest-strip" class="chat-suggest-strip" aria-label="Smart chat suggestions"></div>
+        <div id="chat-sticker-tray" class="chat-sticker-tray" style="display:none">
+          <div class="chat-emoji-row">
+            ${CHAT_QUICK_EMOJIS.map((em) => `<button type="button" class="chat-emoji-btn" data-quick-emoji="${em}">${em}</button>`).join('')}
+          </div>
+          <div class="chat-sticker-grid">
+            ${CHAT_STICKER_LIST.map((st) => `<button type="button" class="chat-sticker-pick-btn" data-send-sticker="${escapeHtml(st.code)}">${st.emoji} ${escapeHtml(st.label)}</button>`).join('')}
+          </div>
+        </div>
+        <div id="chat-recording-bar" class="chat-recording-bar" style="display:none">
+          <span class="chat-recording-status"><span class="chat-recording-dot"></span> Recording <span id="chat-recording-timer">0:00</span></span>
+          <span style="display:flex;gap:8px">
+            <button type="button" class="btn btn-compact" id="chat-voice-cancel-btn">Cancel</button>
+            <button type="button" class="btn btn-compact primary" id="chat-voice-send-btn">Send Voice</button>
+          </span>
+        </div>
+        <form id="chat-send-form" class="chat-compose">
+          <input id="chat-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
+          <button type="button" class="btn" id="chat-sticker-toggle-btn" style="padding:8px 10px;font-size:14px;flex:none" title="Emojis & Stickers" aria-label="Emojis and Stickers">😊</button>
+          <label for="chat-photo-input" class="btn" id="chat-photo-pick-btn" style="padding:8px 10px;font-size:13px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Send photo" aria-label="Send photo">📷</label>
+          <button type="button" class="btn" id="chat-voice-record-btn" style="padding:8px 10px;font-size:13px;flex:none" title="Record voice note" aria-label="Record voice note">🎙️</button>
+          <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
+          <button class="btn primary" type="submit">Send</button>
+        </form>
+        <div id="chat-char-count" class="chat-char-count" style="display:none"></div>
+      </div>`;
 
     document.getElementById('chat-back-btn')?.addEventListener('click', () => {
       cleanupChatSubscription();
       activeChat = null;
       void renderMessages(searchInputEl.value);
+    });
+
+    document.getElementById('chat-pin-toggle-btn')?.addEventListener('click', () => {
+      const nowPinned = toggleChatPrefFlag('pinned', currentUser?.uid, chat.id);
+      const pinBtn = document.getElementById('chat-pin-toggle-btn');
+      if (pinBtn) pinBtn.textContent = nowPinned ? 'Unpin' : 'Pin';
+      toast(nowPinned ? 'Conversation pinned to top' : 'Conversation unpinned');
+    });
+
+    document.getElementById('chat-mute-toggle-btn')?.addEventListener('click', () => {
+      const nowMuted = toggleChatPrefFlag('muted', currentUser?.uid, chat.id);
+      const muteBtn = document.getElementById('chat-mute-toggle-btn');
+      if (muteBtn) muteBtn.textContent = nowMuted ? 'Unmute' : 'Mute';
+      toast(nowMuted ? 'Conversation muted' : 'Conversation unmuted');
     });
 
     document.getElementById('chat-create-meet-btn')?.addEventListener('click', () => {
@@ -4581,10 +4868,13 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       let chosenPlace: SelectedMapPlace | null = null;
       openModal(`
         <h2>Share Meetup Place</h2>
-        <p style="margin-bottom:10px">Search a location to send in "${escapeHtml(displayTitle)}".</p>
-        <div id="chat-modal-ac-host" style="text-align:left"></div>
-        <div id="chat-modal-map" style="height:240px;width:100%;border-radius:12px;overflow:hidden;border:1px solid #e2e7e4;margin-top:10px;background:#eef3f0"></div>
-        <div id="chat-place-preview" style="margin-top:10px;font-size:12px;color:#5c6a63">Select a place from search above.</div>
+        <p style="margin-bottom:10px">Search a location or share your GPS spot in "${escapeHtml(displayTitle)}".</p>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+          <div id="chat-modal-ac-host" style="flex:1;text-align:left"></div>
+          <button type="button" class="btn btn-compact" id="chat-place-gps-btn" style="flex:none">My GPS</button>
+        </div>
+        <div id="chat-modal-map" style="height:230px;width:100%;border-radius:12px;overflow:hidden;border:1px solid var(--line);margin-top:6px;background:var(--surface-soft)"></div>
+        <div id="chat-place-preview" style="margin-top:10px;font-size:12px;color:var(--muted)">Select a place from search or tap My GPS.</div>
         <div style="display:flex;gap:8px;justify-content:center;margin-top:14px">
           <button type="button" class="btn" id="chat-place-cancel">Cancel</button>
           <button type="button" class="btn primary" id="chat-send-place-btn" disabled>Send Place</button>
@@ -4595,8 +4885,41 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       const acHost = document.getElementById('chat-modal-ac-host');
       const previewEl = document.getElementById('chat-place-preview');
       const sendBtn = document.getElementById('chat-send-place-btn') as HTMLButtonElement | null;
+      const gpsBtn = document.getElementById('chat-place-gps-btn') as HTMLButtonElement | null;
 
       document.getElementById('chat-place-cancel')?.addEventListener('click', closeModal);
+      gpsBtn?.addEventListener('click', () => {
+        if (!navigator.geolocation) {
+          toast('GPS location unavailable on this device');
+          return;
+        }
+        gpsBtn.disabled = true;
+        gpsBtn.textContent = 'Locating...';
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const lat = pos.coords.latitude.toFixed(5);
+            const lng = pos.coords.longitude.toFixed(5);
+            chosenPlace = {
+              placeId: 'gps-current',
+              displayName: `${lat}, ${lng}`,
+              formattedAddress: 'Current GPS location',
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+            };
+            if (previewEl) previewEl.textContent = `Current GPS (${lat}, ${lng}) ready to send`;
+            if (sendBtn) sendBtn.disabled = false;
+            gpsBtn.disabled = false;
+            gpsBtn.textContent = 'My GPS';
+          },
+          () => {
+            gpsBtn.disabled = false;
+            gpsBtn.textContent = 'My GPS';
+            toast('Allow location permission to share your GPS');
+          },
+          { enableHighAccuracy: true, timeout: 10_000 }
+        );
+      });
+
       sendBtn?.addEventListener('click', async () => {
         if (!publicProfile || !chosenPlace) return;
         const summary = chosenPlace.formattedAddress
@@ -4738,43 +5061,198 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
 
     let liveMessages: ChatMessageRecord[] = [];
     let pendingMessages: ChatMessageRecord[] = [];
+    let threadSearchFilter = '';
 
     const renderChatThread = (scrollToBottom = true) => {
       const box = document.getElementById('chat-messages-box');
       if (!box) return;
       const liveIds = new Set(liveMessages.map((m) => m.id));
-      const merged = [
+      const allMerged = [
         ...liveMessages,
         ...pendingMessages.filter((p) => !liveIds.has(p.id)),
       ];
+      const cleanFilter = threadSearchFilter.trim().toLowerCase();
+      const merged = cleanFilter
+        ? allMerged.filter(
+            (m) =>
+              m.text.toLowerCase().includes(cleanFilter) ||
+              m.senderUsername.toLowerCase().includes(cleanFilter)
+          )
+        : allMerged;
+
       if (!merged.length) {
-        box.innerHTML = chat.lastMessage
-          ? `<div class="bubble">${renderChatMessageContentHtml(chat.lastMessage)}<div class="bubble-meta">${escapeHtml(displayTitle)} · ${escapeHtml(formatTime(chat.updatedAt))}</div></div>`
-          : `<div class="empty" style="padding:24px"><p>No messages yet. Say hello!</p></div>`;
+        if (cleanFilter) {
+          box.innerHTML = `<div class="empty" style="padding:24px"><p>No messages match "${escapeHtml(threadSearchFilter)}".</p></div>`;
+          return;
+        }
+        if (chat.lastMessage) {
+          box.innerHTML = `<div class="bubble">${renderChatMessageContentHtml(chat.lastMessage)}<div class="bubble-meta"><span>${escapeHtml(displayTitle)} · ${escapeHtml(formatTime(chat.updatedAt))}</span></div></div>`;
+        } else {
+          const starters = chat.isGroup
+            ? ['Hello everyone!', 'Who is available to connect today?', "Let's plan a group meetup"]
+            : ['Hello! Nice to connect.', 'Are you available to talk today?', "Let's schedule a quick meetup"];
+          box.innerHTML = `
+            <div class="chat-starter-box">
+              <p>Start your ${chat.isGroup ? 'group' : 'private'} conversation with ${escapeHtml(displayTitle)}</p>
+              <div class="chat-starter-chips">
+                ${starters.map((s) => `<button type="button" class="chat-starter-chip" data-starter-text="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join('')}
+              </div>
+            </div>`;
+          box.querySelectorAll<HTMLButtonElement>('[data-starter-text]').forEach((chip) => {
+            chip.addEventListener('click', () => {
+              const input = document.getElementById('chat-msg-input') as HTMLInputElement | null;
+              if (!input) return;
+              input.value = chip.dataset.starterText || '';
+              input.dispatchEvent(new Event('input'));
+              input.focus();
+            });
+          });
+        }
         return;
       }
+
+      let lastDayLabel = '';
       box.innerHTML = merged
         .map((m) => {
+          const dayLabel = formatMessageDayLabel(m.createdAt);
+          const dayDividerHtml =
+            dayLabel !== lastDayLabel
+              ? `<div class="chat-day-divider"><span>${escapeHtml(dayLabel)}</span></div>`
+              : '';
+          lastDayLabel = dayLabel;
+
           const isMe = m.senderUid === currentUser?.uid;
           const isPending = m.id.startsWith('pending-');
           const tickHtml = isMe
             ? renderBubbleTickHtml(getMessageDeliveryStatus(m, chat.id))
             : '';
-          return `<div class="bubble ${isMe ? 'me' : ''}">${renderChatMessageContentHtml(m.text, m.imageDataUrl)}<div class="bubble-meta">@${escapeHtml(m.senderUsername)} · ${isPending ? 'Sending...' : escapeHtml(formatTime(m.createdAt))}${tickHtml}</div></div>`;
+          const copyBtnHtml = m.text.trim()
+            ? `<button type="button" class="bubble-copy-btn" data-copy-msg="${escapeHtml(m.text)}" title="Copy message">Copy</button>`
+            : '';
+          return `${dayDividerHtml}<div class="bubble ${isMe ? 'me' : ''}">${renderChatMessageContentHtml(m.text, m.imageDataUrl, m.audioDataUrl, m.audioDurationSec)}<div class="bubble-meta"><span>@${escapeHtml(m.senderUsername)} · ${isPending ? 'Sending...' : escapeHtml(formatTime(m.createdAt))}${tickHtml}</span>${copyBtnHtml}</div></div>`;
         })
         .join('');
+
       box.querySelectorAll<HTMLElement>('[data-lightbox-img]').forEach((img) => {
         img.addEventListener('click', () => {
           const src = img.dataset.lightboxImg;
           if (src) openImageLightboxModal(src, img.dataset.lightboxCaption || 'Shared Photo');
         });
       });
-      if (scrollToBottom) {
+      box.querySelectorAll<HTMLButtonElement>('[data-copy-msg]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const msgText = btn.dataset.copyMsg || '';
+          if (!msgText) return;
+          try {
+            await navigator.clipboard.writeText(msgText);
+            toast('Message copied');
+          } catch {
+            toast('Unable to copy message');
+          }
+        });
+      });
+      if (scrollToBottom && !cleanFilter) {
         const lastBubble = box.lastElementChild;
         if (lastBubble instanceof HTMLElement) {
           lastBubble.scrollIntoView({ behavior: 'smooth', block: 'end' });
         }
       }
+      renderChatSuggestionsStrip();
+    };
+
+    const renderChatSuggestionsStrip = () => {
+      const stripEl = document.getElementById('chat-suggest-strip');
+      if (!stripEl) return;
+      const inputEl = document.getElementById('chat-msg-input') as HTMLInputElement | null;
+      const draftText = inputEl?.value ?? '';
+      const incomingMsg = [...liveMessages]
+        .reverse()
+        .find((m) => m.senderUid !== currentUser?.uid && m.text.trim().length > 0);
+      const participants: SuggestionProfileInput[] = chat.participantIds
+        .map((uid) => publicProfiles.find((p) => p.uid === uid))
+        .filter((p): p is PublicProfile => Boolean(p))
+        .map(toSuggestionProfile);
+      const suggestions = buildChatSuggestions({
+        draftText,
+        latestIncomingText: incomingMsg?.text || '',
+        isGroup: chat.isGroup,
+        participants,
+        selfUid: currentUser?.uid,
+      });
+      if (!suggestions.length) {
+        stripEl.style.display = 'none';
+        stripEl.innerHTML = '';
+        return;
+      }
+      stripEl.style.display = 'flex';
+      stripEl.innerHTML = `
+        <span class="chat-suggest-tag">Suggest</span>
+        ${suggestions
+          .map(
+            (item) =>
+              `<button type="button" class="chat-suggest-chip ${item.kind === 'action' ? 'is-action' : ''}" data-suggest-id="${escapeHtml(item.id)}">${escapeHtml(item.label)}</button>`
+          )
+          .join('')}`;
+
+      stripEl.querySelectorAll<HTMLButtonElement>('[data-suggest-id]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const picked = suggestions.find((s) => s.id === chip.dataset.suggestId);
+          if (!picked) return;
+          if (picked.kind === 'action') {
+            if (picked.action === 'place') {
+              document.getElementById('chat-share-place-btn')?.click();
+            } else if (picked.action === 'voice') {
+              document.getElementById('chat-voice-record-btn')?.click();
+            } else if (picked.action === 'meet') {
+              document.getElementById('chat-create-meet-btn')?.click();
+            }
+            return;
+          }
+          if (picked.kind === 'sticker' && picked.text && publicProfile) {
+            const stickerCode = picked.text;
+            const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            pendingMessages.push({
+              id: tempId,
+              chatId: chat.id,
+              senderUid: publicProfile.uid,
+              senderUsername: publicProfile.username,
+              text: stickerCode,
+              createdAt: { seconds: Math.floor(Date.now() / 1000) },
+            });
+            renderChatThread(true);
+            void sendChatMessage(chat, publicProfile, stickerCode)
+              .then((createdId) => {
+                chat.lastMessage = stickerCode.slice(0, REQUEST_MESSAGE_MAX);
+                if (createdId) {
+                  const liveIds = new Set(liveMessages.map((m) => m.id));
+                  if (liveIds.has(createdId)) {
+                    pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+                  } else {
+                    pendingMessages = pendingMessages.map((p) =>
+                      p.id === tempId ? { ...p, id: createdId } : p
+                    );
+                  }
+                  renderChatThread(true);
+                }
+              })
+              .catch(() => {
+                pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+                renderChatThread(true);
+                toast('Sticker could not be sent');
+              });
+            return;
+          }
+          if (inputEl && picked.text) {
+            if (picked.kind === 'mention') {
+              inputEl.value = inputEl.value.replace(/@[a-zA-Z0-9_.-]{0,24}$/, picked.text);
+            } else {
+              inputEl.value = picked.text;
+            }
+            inputEl.dispatchEvent(new Event('input'));
+            inputEl.focus();
+          }
+        });
+      });
     };
 
     refreshActiveChatTick = () => {
@@ -4854,9 +5332,279 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       }
     });
 
+    const searchBar = document.getElementById('chat-thread-search-bar');
+    const threadSearchInput = document.getElementById('chat-thread-search-input') as HTMLInputElement | null;
+    document.getElementById('chat-search-toggle-btn')?.addEventListener('click', () => {
+      if (!searchBar) return;
+      const opening = searchBar.style.display === 'none';
+      searchBar.style.display = opening ? 'flex' : 'none';
+      if (opening) {
+        threadSearchInput?.focus();
+      } else {
+        threadSearchFilter = '';
+        if (threadSearchInput) threadSearchInput.value = '';
+        renderChatThread(true);
+      }
+    });
+    document.getElementById('chat-thread-search-clear')?.addEventListener('click', () => {
+      if (searchBar) searchBar.style.display = 'none';
+      threadSearchFilter = '';
+      if (threadSearchInput) threadSearchInput.value = '';
+      renderChatThread(true);
+    });
+    threadSearchInput?.addEventListener('input', () => {
+      threadSearchFilter = threadSearchInput.value;
+      renderChatThread(false);
+    });
+
+    const stickerTray = document.getElementById('chat-sticker-tray');
+    document.getElementById('chat-sticker-toggle-btn')?.addEventListener('click', () => {
+      if (!stickerTray) return;
+      stickerTray.style.display = stickerTray.style.display === 'none' ? 'block' : 'none';
+    });
+    stickerTray?.querySelectorAll<HTMLButtonElement>('[data-quick-emoji]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = document.getElementById('chat-msg-input') as HTMLInputElement | null;
+        if (!input) return;
+        input.value = `${input.value}${btn.dataset.quickEmoji || ''}`.slice(0, CHAT_MESSAGE_MAX);
+        input.dispatchEvent(new Event('input'));
+        input.focus();
+      });
+    });
+    stickerTray?.querySelectorAll<HTMLButtonElement>('[data-send-sticker]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!publicProfile) return;
+        const code = btn.dataset.sendSticker || '';
+        if (!code) return;
+        stickerTray.style.display = 'none';
+        const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const optimistic: ChatMessageRecord = {
+          id: tempId,
+          chatId: chat.id,
+          senderUid: publicProfile.uid,
+          senderUsername: publicProfile.username,
+          text: code,
+          createdAt: { seconds: Math.floor(Date.now() / 1000) },
+        };
+        pendingMessages.push(optimistic);
+        renderChatThread(true);
+        try {
+          const createdId = await sendChatMessage(chat, publicProfile, code);
+          chat.lastMessage = code.slice(0, REQUEST_MESSAGE_MAX);
+          if (createdId) {
+            const liveIds = new Set(liveMessages.map((m) => m.id));
+            if (liveIds.has(createdId)) {
+              pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+            } else {
+              pendingMessages = pendingMessages.map((p) =>
+                p.id === tempId ? { ...p, id: createdId } : p
+              );
+            }
+            renderChatThread(true);
+          }
+        } catch {
+          pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+          renderChatThread(true);
+          toast('Sticker could not be sent');
+        }
+      });
+    });
+
+    const recordingBar = document.getElementById('chat-recording-bar');
+    const recordingTimerEl = document.getElementById('chat-recording-timer');
+    const voiceRecordBtn = document.getElementById('chat-voice-record-btn') as HTMLButtonElement | null;
+    const voiceCancelBtn = document.getElementById('chat-voice-cancel-btn');
+    const voiceSendBtn = document.getElementById('chat-voice-send-btn') as HTMLButtonElement | null;
+    let activeRecorder: MediaRecorder | null = null;
+    let activeStream: MediaStream | null = null;
+    let recordingTickTimer: number | null = null;
+    let recordingStartedAtMs = 0;
+    let discardNextRecording = false;
+    let recordedChunks: BlobPart[] = [];
+
+    const stopRecordingResources = () => {
+      if (recordingTickTimer !== null) {
+        window.clearInterval(recordingTickTimer);
+        recordingTickTimer = null;
+      }
+      if (activeStream) {
+        activeStream.getTracks().forEach((tr) => tr.stop());
+        activeStream = null;
+      }
+      activeRecorder = null;
+      if (recordingBar) recordingBar.style.display = 'none';
+      if (voiceRecordBtn) voiceRecordBtn.disabled = false;
+      activeVoiceRecorderCleanup = null;
+    };
+
+    const finishAndSendRecording = () => {
+      if (activeRecorder && activeRecorder.state !== 'inactive') {
+        discardNextRecording = false;
+        activeRecorder.stop();
+      }
+    };
+
+    voiceCancelBtn?.addEventListener('click', () => {
+      discardNextRecording = true;
+      if (activeRecorder && activeRecorder.state !== 'inactive') {
+        activeRecorder.stop();
+      } else {
+        stopRecordingResources();
+      }
+      toast('Voice note cancelled');
+    });
+
+    voiceSendBtn?.addEventListener('click', finishAndSendRecording);
+
+    voiceRecordBtn?.addEventListener('click', async () => {
+      if (!publicProfile) return;
+      if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        toast('Voice recording is not supported on this browser');
+        return;
+      }
+      if (activeRecorder && activeRecorder.state !== 'inactive') {
+        finishAndSendRecording();
+        return;
+      }
+      try {
+        activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch {
+        toast('Allow microphone permission to record a voice note');
+        return;
+      }
+      if (stickerTray) stickerTray.style.display = 'none';
+      recordedChunks = [];
+      discardNextRecording = false;
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const chosenType = preferredTypes.find((mt) => MediaRecorder.isTypeSupported(mt));
+      activeRecorder = chosenType
+        ? new MediaRecorder(activeStream, { mimeType: chosenType, audioBitsPerSecond: 24_000 })
+        : new MediaRecorder(activeStream, { audioBitsPerSecond: 24_000 });
+
+      activeVoiceRecorderCleanup = () => {
+        discardNextRecording = true;
+        if (activeRecorder && activeRecorder.state !== 'inactive') {
+          try {
+            activeRecorder.stop();
+          } catch {
+            // Ignore recorder teardown errors
+          }
+        }
+        stopRecordingResources();
+      };
+
+      recordingStartedAtMs = Date.now();
+      if (recordingBar) recordingBar.style.display = 'flex';
+      if (recordingTimerEl) recordingTimerEl.textContent = '0:00';
+      if (voiceRecordBtn) voiceRecordBtn.disabled = true;
+
+      recordingTickTimer = window.setInterval(() => {
+        const elapsedSec = Math.max(0, Math.floor((Date.now() - recordingStartedAtMs) / 1000));
+        if (recordingTimerEl) recordingTimerEl.textContent = formatVideoDuration(elapsedSec) || '0:00';
+        if (elapsedSec >= 45) {
+          finishAndSendRecording();
+        }
+      }, 400);
+
+      activeRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+      };
+
+      activeRecorder.onstop = async () => {
+        const wasDiscarded = discardNextRecording;
+        const durationSec = Math.min(
+          120,
+          Math.max(1, Math.round((Date.now() - recordingStartedAtMs) / 1000))
+        );
+        const firstChunkType =
+          recordedChunks[0] instanceof Blob && recordedChunks[0].type ? recordedChunks[0].type : '';
+        const blobType = activeRecorder?.mimeType || firstChunkType || chosenType || 'audio/webm';
+        const blob = new Blob(recordedChunks, { type: blobType });
+        stopRecordingResources();
+        if (wasDiscarded || blob.size < 256 || !publicProfile) return;
+
+        const rawDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => reject(new Error('Could not read voice recording'));
+          reader.readAsDataURL(blob);
+        }).catch(() => '');
+
+        const cleanAudioUrl = normalizeRecordedAudioDataUrl(rawDataUrl);
+        if (!isValidMediaAudioUrl(cleanAudioUrl)) {
+          toast('Voice note was too long or unsupported format — try a shorter clip');
+          return;
+        }
+
+        const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const optimistic: ChatMessageRecord = {
+          id: tempId,
+          chatId: chat.id,
+          senderUid: publicProfile.uid,
+          senderUsername: publicProfile.username,
+          text: '',
+          audioDataUrl: cleanAudioUrl,
+          audioDurationSec: durationSec,
+          createdAt: { seconds: Math.floor(Date.now() / 1000) },
+        };
+        pendingMessages.push(optimistic);
+        renderChatThread(true);
+        try {
+          const createdId = await sendChatMessage(
+            chat,
+            publicProfile,
+            '',
+            null,
+            cleanAudioUrl,
+            durationSec
+          );
+          chat.lastMessage = `Voice note (${durationSec}s)`;
+          if (createdId) {
+            const liveIds = new Set(liveMessages.map((m) => m.id));
+            if (liveIds.has(createdId)) {
+              pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+            } else {
+              pendingMessages = pendingMessages.map((p) =>
+                p.id === tempId ? { ...p, id: createdId } : p
+              );
+            }
+            renderChatThread(true);
+          }
+        } catch (err) {
+          pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
+          renderChatThread(true);
+          toast(err instanceof Error ? err.message : 'Voice note could not be sent');
+        }
+      };
+
+      activeRecorder.start(500);
+    });
+
+    const chatMsgInput = document.getElementById('chat-msg-input') as HTMLInputElement | null;
+    const charCountEl = document.getElementById('chat-char-count');
+    chatMsgInput?.addEventListener('input', () => {
+      renderChatSuggestionsStrip();
+      if (!charCountEl) return;
+      const len = chatMsgInput.value.length;
+      if (len >= 380) {
+        charCountEl.style.display = 'block';
+        charCountEl.textContent = `${len} / ${CHAT_MESSAGE_MAX}`;
+        charCountEl.classList.toggle('warn', len >= CHAT_MESSAGE_MAX - 20);
+      } else {
+        charCountEl.style.display = 'none';
+      }
+    });
+    renderChatSuggestionsStrip();
+
     document.getElementById('chat-send-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!publicProfile) return;
+      if (stickerTray) stickerTray.style.display = 'none';
       const input = document.getElementById('chat-msg-input') as HTMLInputElement;
       const submitBtn = document.querySelector<HTMLButtonElement>('#chat-send-form button[type="submit"]');
       const text = input.value.trim();
@@ -4873,6 +5621,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       };
 
       input.value = '';
+      if (charCountEl) charCountEl.style.display = 'none';
       pendingMessages.push(optimistic);
       renderChatThread(true);
       if (submitBtn) submitBtn.disabled = true;
@@ -4896,6 +5645,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         pendingMessages = pendingMessages.filter((p) => p.id !== tempId);
         renderChatThread(true);
         input.value = text;
+        input.dispatchEvent(new Event('input'));
         toast('Message could not be sent');
       } finally {
         if (submitBtn) submitBtn.disabled = false;
@@ -4909,26 +5659,68 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     syncChatSummaryListeners();
   }
   const q = queryText.trim().toLowerCase();
-  const filtered = chatsList
+  const pinnedSet = getChatPrefSet('pinned', currentUser?.uid);
+  const mutedSet = getChatPrefSet('muted', currentUser?.uid);
+  const visibleChats = chatsList
     .filter((c) => {
       if (c.isGroup || !currentUser) return true;
       const peerUid = c.participantIds.find((id) => id !== currentUser?.uid);
       return !peerUid || !isBlockedUid(peerUid);
+    })
+    .sort((a, b) => {
+      const aPinned = pinnedSet.has(a.id) ? 1 : 0;
+      const bPinned = pinnedSet.has(b.id) ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
+      return (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0);
+    });
+
+  const directCount = visibleChats.filter((c) => !c.isGroup).length;
+  const groupsCount = visibleChats.filter((c) => c.isGroup).length;
+  const unreadChats = visibleChats.filter((c) => getChatCounts(c).unreadCount > 0);
+  const unreadChatsCount = unreadChats.length;
+
+  const filtered = visibleChats
+    .filter((c) => {
+      if (activeChatInboxFilter === 'direct') return !c.isGroup;
+      if (activeChatInboxFilter === 'groups') return c.isGroup;
+      if (activeChatInboxFilter === 'unread') return getChatCounts(c).unreadCount > 0;
+      return true;
     })
     .filter((c) => {
       const title = getChatDisplayTitle(c);
       return !q || `${title} ${c.participantSummary} ${c.lastMessage}`.toLowerCase().includes(q);
     });
 
+  const emptySubtext =
+    activeChatInboxFilter === 'unread'
+      ? 'You are all caught up — no unread private messages.'
+      : activeChatInboxFilter === 'groups'
+      ? 'Create a Group Chat above to message up to 20 members together.'
+      : currentUser
+      ? 'Start a private 1-on-1 conversation with + New Chat or create a Group Chat.'
+      : 'Sign in with Google to view and send private messages.';
+
   contentEl.innerHTML = `
     <div class="section-head">
       <h2>${escapeHtml(t('messagesTitle'))}</h2>
-      <div style="display:flex;align-items:center;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-compact primary" id="new-direct-chat-btn">+ New Chat</button>
         <button class="btn btn-compact" id="new-group-btn">+ ${escapeHtml(t('newGroup'))}</button>
+        ${
+          unreadChatsCount > 0
+            ? `<button class="btn btn-compact" id="inbox-mark-all-read">Mark all read</button>`
+            : ''
+        }
         <button class="icon-btn" id="messages-refresh" aria-label="Refresh">
           <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         </button>
       </div>
+    </div>
+    <div class="request-tabs" style="gap:16px;margin-bottom:10px">
+      <button class="${activeChatInboxFilter === 'all' ? 'selected' : ''}" data-inbox-filter="all">All <span class="chat-count-pill">${visibleChats.length}</span></button>
+      <button class="${activeChatInboxFilter === 'direct' ? 'selected' : ''}" data-inbox-filter="direct">Private <span class="chat-count-pill">${directCount}</span></button>
+      <button class="${activeChatInboxFilter === 'groups' ? 'selected' : ''}" data-inbox-filter="groups">Groups <span class="chat-count-pill">${groupsCount}</span></button>
+      <button class="${activeChatInboxFilter === 'unread' ? 'selected' : ''}" data-inbox-filter="unread">Unread ${unreadChatsCount > 0 ? `<span class="chat-unread-badge" style="height:18px;min-width:18px;font-size:10px">${unreadChatsCount}</span>` : `<span class="chat-count-pill">0</span>`}</button>
     </div>
     ${
       filtered.length
@@ -4936,25 +5728,34 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
             .map((c) => {
               const title = getChatDisplayTitle(c);
               const peer = getChatPeerProfile(c);
+              const isPinned = pinnedSet.has(c.id);
+              const isMuted = mutedSet.has(c.id);
               const { unreadCount, totalMessages } = getChatCounts(c);
               const chatMsgs = chatMessagesMap.get(c.id) ?? [];
               const latestMsg = chatMsgs.reduce<ChatMessageRecord | null>((latest, m) => {
                 if (!latest) return m;
                 return getTimestampMs(m.createdAt) >= getTimestampMs(latest.createdAt) ? m : latest;
               }, null);
-              const previewTickHtml =
-                latestMsg && latestMsg.senderUid === currentUser?.uid
-                  ? renderPreviewTickHtml(getMessageDeliveryStatus(latestMsg, c.id))
-                  : '';
+              const sentByMe = Boolean(latestMsg && latestMsg.senderUid === currentUser?.uid);
+              const previewTickHtml = sentByMe
+                ? renderPreviewTickHtml(getMessageDeliveryStatus(latestMsg!, c.id))
+                : '';
+              const previewPrefix = sentByMe
+                ? 'You: '
+                : c.isGroup && latestMsg?.senderUsername
+                ? `@${latestMsg.senderUsername}: `
+                : '';
               return `
-                <button class="chat-row-card ${unreadCount > 0 ? 'has-unread' : ''}" data-chat-id="${escapeHtml(c.id)}">
+                <button class="chat-row-card ${unreadCount > 0 ? 'has-unread' : ''} ${isPinned ? 'is-pinned' : ''}" data-chat-id="${escapeHtml(c.id)}">
                   <span class="avatar-large" style="width:50px;height:50px;border-radius:50%;font-size:17px">${c.isGroup ? 'G' : avatarHtml(title, getMemberPhotoUrl(peer?.uid, peer?.photoUrl))}</span>
                   <span class="chat-row-main">
                     <span class="chat-row-top">
                       <span class="chat-row-title">${escapeHtml(title)}</span>
+                      ${isPinned ? '<span class="chat-pin-label">Pinned</span>' : ''}
+                      ${isMuted ? '<span class="chat-mute-label">Muted</span>' : ''}
                       ${c.isGroup ? '<span class="chat-count-pill">Group</span>' : renderPresenceHtml(peer)}
                     </span>
-                    <div class="chat-row-preview">${previewTickHtml}${escapeHtml(c.lastMessage || 'Start chatting')}</div>
+                    <div class="chat-row-preview">${previewTickHtml}${escapeHtml(previewPrefix)}${escapeHtml(c.lastMessage || 'Start chatting')}</div>
                   </span>
                   <span class="chat-row-meta">
                     <small class="chat-row-time">${escapeHtml(formatTime(c.updatedAt))}</small>
@@ -4966,12 +5767,26 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
                 </button>`;
             })
             .join('')}</div>`
-        : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></div><h2>No conversations yet</h2><p>${currentUser ? 'Start a 1-on-1 chat from Search or create a Group Chat above.' : 'Sign in with Google to view and send messages.'}</p></div>`
+        : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></div><h2>${activeChatInboxFilter === 'all' ? 'No conversations yet' : 'Nothing here yet'}</h2><p>${emptySubtext}</p></div>`
     }`;
 
+  document.getElementById('new-direct-chat-btn')?.addEventListener('click', openNewDirectChatModal);
   document.getElementById('new-group-btn')?.addEventListener('click', openCreateGroupModal);
+  document.getElementById('inbox-mark-all-read')?.addEventListener('click', () => {
+    unreadChats.forEach((c) => markChatAsRead(c));
+    toast('All conversations marked read');
+    void renderMessages(searchInputEl.value, true);
+  });
   document.getElementById('messages-refresh')?.addEventListener('click', () => {
     void renderMessages(searchInputEl.value);
+  });
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-inbox-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.inboxFilter as 'all' | 'direct' | 'groups' | 'unread';
+      if (!next || next === activeChatInboxFilter) return;
+      activeChatInboxFilter = next;
+      void renderMessages(searchInputEl.value, true);
+    });
   });
   contentEl.querySelectorAll<HTMLButtonElement>('[data-chat-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -6544,6 +7359,7 @@ async function showTab(tab: TabName): Promise<void> {
   const hideSearch = tab === 'Wallet' || tab === 'Requests' || tab === 'Account' || tab === '';
   searchWrapEl.style.display = hideSearch ? 'none' : '';
   searchInputEl.value = '';
+  hideSearchSuggestionsDropdown();
   searchInputEl.placeholder =
     tab === 'Search'
       ? t('searchPeople')
@@ -6635,8 +7451,88 @@ document.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) => {
   });
 });
 
+function hideSearchSuggestionsDropdown(): void {
+  if (!searchSuggestEl) return;
+  searchSuggestEl.hidden = true;
+  searchSuggestEl.innerHTML = '';
+}
+
+function renderSearchSuggestionsDropdown(): void {
+  if (!searchSuggestEl) return;
+  const q = searchInputEl.value.trim();
+  if (!q || (activeTab !== 'Search' && activeTab !== 'Timeline' && activeTab !== 'Chat')) {
+    hideSearchSuggestionsDropdown();
+    return;
+  }
+  const recentTopics = [
+    ...postsList.slice(0, 10).map((p) => p.text.split(/[\n.!?]/)[0].slice(0, 40)),
+    ...chatsList.slice(0, 8).map((c) => c.title || ''),
+  ];
+  const suggestions = buildSearchSuggestions({
+    query: q,
+    profiles: publicProfiles.map(toSuggestionProfile),
+    categories: CATEGORIES,
+    blockedUids: new Set(blocksList.map((b) => b.blockedUid)),
+    recentTopics,
+    limit: 6,
+  });
+  if (!suggestions.length) {
+    hideSearchSuggestionsDropdown();
+    return;
+  }
+  searchSuggestEl.hidden = false;
+  searchSuggestEl.innerHTML = suggestions
+    .map(
+      (item) => `
+      <button type="button" class="search-suggest-item" role="option" data-search-sugg-id="${escapeHtml(item.id)}">
+        <span class="search-suggest-title">${escapeHtml(item.title)}</span>
+        <span class="search-suggest-sub">${escapeHtml(item.subtitle)}</span>
+      </button>`
+    )
+    .join('');
+
+  searchSuggestEl.querySelectorAll<HTMLButtonElement>('[data-search-sugg-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const picked = suggestions.find((s) => s.id === btn.dataset.searchSuggId);
+      if (!picked) return;
+      hideSearchSuggestionsDropdown();
+      if (picked.kind === 'person') {
+        openPersonModal(picked.value);
+      } else if (picked.kind === 'category') {
+        activeSearchFilterMode = 'category';
+        activeCategoryFilter = picked.value;
+        searchInputEl.value = '';
+        if (activeTab !== 'Search') {
+          void showTab('Search').then(() => {
+            activeSearchFilterMode = 'category';
+            activeCategoryFilter = picked.value;
+            renderSearch('');
+          });
+        } else {
+          renderSearch('');
+        }
+      } else {
+        searchInputEl.value = picked.value;
+        void renderCurrentView();
+      }
+    });
+  });
+}
+
 searchInputEl.addEventListener('input', () => {
+  renderSearchSuggestionsDropdown();
   void renderCurrentView();
+});
+searchInputEl.addEventListener('focus', () => {
+  if (searchInputEl.value.trim()) renderSearchSuggestionsDropdown();
+});
+searchInputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') hideSearchSuggestionsDropdown();
+});
+document.addEventListener('click', (e) => {
+  if (e.target instanceof Node && !searchWrapEl.contains(e.target)) {
+    hideSearchSuggestionsDropdown();
+  }
 });
 
 overlayEl.addEventListener('click', (e) => {
