@@ -17,9 +17,11 @@ import {
   connectGoogleDrive,
   disconnectGoogleDrive,
   getGoogleDriveStatus,
+  saveDriveBackupPreferences,
   updateAdminBackupConsent,
   verifyAdminDriveDestination,
   type BackupSnapshotInput,
+  type DriveBackupOptions,
   type GoogleDriveStatus,
 } from './gdrive';
 import {
@@ -6476,15 +6478,24 @@ async function renderGoogleDrivePanel(): Promise<void> {
 
   const gdriveStatus: GoogleDriveStatus = await getGoogleDriveStatus().catch(() => ({
     connected: false,
-    configured: false,
+    sessionActive: false,
+    configured: true,
     backendAvailable: false,
-    message: 'Google Drive status unavailable',
+    preferences: {
+      includeProfileAndSettings: true,
+      includePosts: true,
+      includeVideos: true,
+    },
+    message: 'Google Drive is ready to connect.',
   }));
 
-  const isConfigured = gdriveStatus.configured;
   const isPersonalConnected = gdriveStatus.connected;
+  const isSessionActive = gdriveStatus.sessionActive;
   const consentOptedIn = Boolean(gdriveStatus.consent?.optedIn);
-  const myPostsCount = myPostsCache.filter((p) => p.authorUid === currentUser?.uid).length;
+  const myOwnedPosts = myPostsCache.filter((p) => p.authorUid === currentUser?.uid);
+  const myPostsCount = myOwnedPosts.length;
+  const myVideosCount = myOwnedPosts.filter((p) => Boolean(p.videoUrl)).length;
+  const prefs = gdriveStatus.preferences;
   const adminDest = gdriveStatus.adminDestination;
 
   const adminSectionHtml = gdriveStatus.isAdmin
@@ -6519,7 +6530,7 @@ async function renderGoogleDrivePanel(): Promise<void> {
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
           ${
             !adminDest?.connected
-              ? `<button class="btn primary" id="gdrive-admin-connect-btn" ${isConfigured ? '' : 'disabled'}>Connect Admin Google Drive</button>`
+              ? `<button class="btn primary" id="gdrive-admin-connect-btn">Connect Admin Google Drive</button>`
               : `<button class="btn" id="gdrive-admin-disconnect-btn">Disconnect Admin Drive</button>`
           }
           ${
@@ -6536,47 +6547,72 @@ async function renderGoogleDrivePanel(): Promise<void> {
       </div>`
     : '';
 
+  const statusPillText = isPersonalConnected
+    ? isSessionActive
+      ? 'Connected'
+      : 'Saved Connection'
+    : 'Ready to Connect';
+
   contentEl.innerHTML = `
     <div class="subpage-header">
       <button class="icon-btn" id="gdrive-back" aria-label="Back">←</button>
       <div class="subpage-header-title">
         <b>${escapeHtml(t('gdriveLabel'))}</b>
-        <small>Backup profile, settings & posts using drive.file scope</small>
+        <small>Backup profile, posts & real video files to Google Drive</small>
       </div>
     </div>
     <div style="padding:18px 0">
       <div class="member">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <b>Personal Google Drive Backup</b>
-          <span class="subnote">${isPersonalConnected ? 'Connected' : isConfigured ? 'Not connected' : 'Setup Incomplete'}</span>
+          <span class="subnote" style="font-weight:700;color:${isPersonalConnected ? 'var(--emerald-deep)' : 'var(--ink-secondary)'}">${statusPillText}</span>
         </div>
         <div class="notice" style="margin-top:8px">
-          Uses narrow <code>drive.file</code> permission only — Bitacorner can only access backup files it creates in your <b>Bitacorner Backups</b> folder.
+          Uses narrow <code>drive.file</code> permission only — Bitacorner can only access backup files it creates in your <b>Bitacorner Backups</b> &amp; <b>Bitacorner Videos</b> folders.
         </div>
         <div style="margin-top:12px;background:#f8f9f8;border-radius:12px;padding:12px;font-size:12px;color:#4f5c55">
-          <div style="font-weight:700;margin-bottom:4px">Included Data & Privacy Guarantee:</div>
-          <ul style="margin:0;padding-left:16px;line-height:1.5">
-            <li>Includes your profile, account settings, and <b>${myPostsCount}</b> post(s).</li>
-            <li><b>Private or group messages are never accessed or included.</b></li>
-            <li>OAuth tokens remain encrypted strictly on the server and are never sent to the browser.</li>
-          </ul>
+          <div style="font-weight:700;margin-bottom:6px">Choose What to Back Up:</div>
+          <label style="display:flex;align-items:center;gap:8px;margin-bottom:6px;cursor:pointer">
+            <input type="checkbox" id="gdrive-opt-profile" ${prefs.includeProfileAndSettings ? 'checked' : ''} />
+            <span>Profile details &amp; account settings</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;margin-bottom:6px;cursor:pointer">
+            <input type="checkbox" id="gdrive-opt-posts" ${prefs.includePosts ? 'checked' : ''} />
+            <span>Timeline posts &amp; captions (<b>${myPostsCount}</b> post(s))</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;cursor:pointer">
+            <input type="checkbox" id="gdrive-opt-videos" ${prefs.includeVideos ? 'checked' : ''} />
+            <span><b>Actual video files</b> (uploads real MP4/WebM files for <b>${myVideosCount}</b> video(s) into Google Drive)</span>
+          </label>
+          <div style="font-size:11px;color:#5d6b64;border-top:1px solid #e6ece8;padding-top:6px">
+            <b>Privacy &amp; Security:</b> Private and group messages are never accessed or backed up. Connection preferences stay saved securely in your account even if the server restarts.
+          </div>
         </div>
         ${
           isPersonalConnected
             ? `<div style="margin-top:12px;font-size:13px;color:#27332d">
                 <div>Account: <b>${escapeHtml(gdriveStatus.account?.email || gdriveStatus.account?.displayName || 'Connected Google Drive')}</b></div>
-                <div class="subnote" style="margin-top:2px">Last backup: ${escapeHtml(formatBackupTimestamp(gdriveStatus.lastBackupAt))}</div>
+                <div class="subnote" style="margin-top:2px">Last backup: ${escapeHtml(formatBackupTimestamp(gdriveStatus.lastBackupAt))}${
+                  gdriveStatus.lastBackupSummary
+                    ? ` · ${gdriveStatus.lastBackupSummary.postsBackedUp} post(s), ${gdriveStatus.lastBackupSummary.videosBackedUp} video file(s)`
+                    : ''
+                }</div>
+                ${
+                  !isSessionActive
+                    ? `<div class="subnote" style="margin-top:6px;color:var(--emerald-deep)">Connection is saved across restarts. Clicking Upload Backup will refresh Google Drive authorization in one tap.</div>`
+                    : ''
+                }
                 <label style="display:flex;align-items:flex-start;gap:8px;margin-top:12px;font-size:12px;color:#334039;cursor:pointer">
-                  <input type="checkbox" id="gdrive-personal-consent-chk" style="margin-top:2px" />
-                  <span>I explicitly consent to upload my profile, account settings, and posts (no messages) to my connected Google Drive.</span>
+                  <input type="checkbox" id="gdrive-personal-consent-chk" checked style="margin-top:2px" />
+                  <span>I explicitly consent to upload my selected Bitacorner data &amp; video files (no messages) to my Google Drive.</span>
                 </label>
               </div>`
-            : `<p class="subnote" style="margin-top:10px">${escapeHtml(gdriveStatus.message || '')}</p>`
+            : `<p class="subnote" style="margin-top:10px">${escapeHtml(gdriveStatus.message || 'Connect your Google Drive account to enable real backups.')}</p>`
         }
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
           ${
             !isPersonalConnected
-              ? `<button class="btn primary" id="gdrive-connect-btn" ${isConfigured ? '' : 'disabled style="opacity:0.6;cursor:not-allowed"'}>${escapeHtml(t('connectGdrive'))}</button>`
+              ? `<button class="btn primary" id="gdrive-connect-btn">${escapeHtml(t('connectGdrive'))}</button>`
               : `<button class="btn primary" id="gdrive-backup-btn">${escapeHtml(t('uploadProfileBackup'))}</button>
                  <button class="btn" id="gdrive-disconnect-btn">${escapeHtml(t('disconnectGdrive'))}</button>`
           }
@@ -6615,6 +6651,24 @@ async function renderGoogleDrivePanel(): Promise<void> {
     toast(msg);
   };
 
+  const readSelectedBackupOptions = (): DriveBackupOptions => ({
+    includeProfileAndSettings: Boolean(
+      (document.getElementById('gdrive-opt-profile') as HTMLInputElement | null)?.checked
+    ),
+    includePosts: Boolean(
+      (document.getElementById('gdrive-opt-posts') as HTMLInputElement | null)?.checked
+    ),
+    includeVideos: Boolean(
+      (document.getElementById('gdrive-opt-videos') as HTMLInputElement | null)?.checked
+    ),
+  });
+
+  ['gdrive-opt-profile', 'gdrive-opt-posts', 'gdrive-opt-videos'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', () => {
+      void saveDriveBackupPreferences(readSelectedBackupOptions()).catch(() => undefined);
+    });
+  });
+
   document.getElementById('gdrive-back')?.addEventListener('click', () => void renderAccount('Settings'));
 
   document.getElementById('gdrive-connect-btn')?.addEventListener('click', async () => {
@@ -6636,18 +6690,48 @@ async function renderGoogleDrivePanel(): Promise<void> {
       showDriveFeedback('Please tick the consent box before backing up to Google Drive.');
       return;
     }
+    const opts = readSelectedBackupOptions();
+    if (!opts.includeProfileAndSettings && !opts.includePosts && !opts.includeVideos) {
+      showDriveFeedback('Select at least one item to back up.');
+      return;
+    }
+    const scopeParts = [
+      opts.includeProfileAndSettings ? 'profile & settings' : '',
+      opts.includePosts ? 'posts' : '',
+      opts.includeVideos ? `${myVideosCount} actual video file(s)` : '',
+    ].filter(Boolean);
     openGDriveConfirmModal({
-      title: 'Upload Personal Backup',
-      body: 'This will upload/update bitacorner-personal-backup.json in your Google Drive "Bitacorner Backups" folder with your profile, account settings, and posts (no messages). Continue?',
+      title: 'Upload Backup to Google Drive',
+      body: `This will back up ${scopeParts.join(', ')} (no messages) into your Google Drive "Bitacorner Backups" and "Bitacorner Videos" folders. Continue?`,
       confirmLabel: 'Upload Backup',
       onConfirm: async () => {
+        const backupBtn = document.getElementById('gdrive-backup-btn') as HTMLButtonElement | null;
+        if (backupBtn) {
+          backupBtn.disabled = true;
+          backupBtn.textContent = 'Backing up...';
+        }
         try {
           const snapshot = buildMyBackupSnapshot();
-          const result = await backupToGoogleDrive(true, snapshot);
-          toast(`Backup saved to Google Drive (${result.postsBackedUp} posts)`);
+          const result = await backupToGoogleDrive(true, snapshot, opts);
+          const videoNote =
+            opts.includeVideos && result.videosBackedUp > 0
+              ? ` and ${result.videosBackedUp} video file(s)`
+              : '';
+          const missingNote =
+            result.videosMissing > 0
+              ? ` (${result.videosMissing} expired video file(s) no longer on temporary server storage)`
+              : '';
+          showDriveFeedback(
+            `Backup saved to Google Drive: ${result.postsBackedUp} post(s)${videoNote}${missingNote}.`,
+            false
+          );
           await renderGoogleDrivePanel();
         } catch (err) {
           showDriveFeedback(err instanceof Error ? err.message : 'Google Drive backup failed.');
+          if (backupBtn) {
+            backupBtn.disabled = false;
+            backupBtn.textContent = t('uploadProfileBackup');
+          }
         }
       },
     });
@@ -6656,7 +6740,7 @@ async function renderGoogleDrivePanel(): Promise<void> {
   document.getElementById('gdrive-disconnect-btn')?.addEventListener('click', () => {
     openGDriveConfirmModal({
       title: 'Disconnect Google Drive',
-      body: 'This will revoke Bitacorner access and remove your encrypted Google Drive session from the server. Existing files already saved in your Drive will remain.',
+      body: 'This will disconnect Google Drive from Bitacorner and clear the saved session. Backup files already stored in your Drive will remain.',
       confirmLabel: 'Disconnect',
       onConfirm: async () => {
         try {
@@ -7030,10 +7114,11 @@ async function renderAccount(
       void getGoogleDriveStatus().then((st) => {
         const el = document.getElementById('row-gdrive-status');
         if (!el) return;
-        if (!st.backendAvailable) el.textContent = 'Unavailable';
-        else if (st.connected) el.textContent = 'Connected';
-        else if (st.configured) el.textContent = 'Ready';
-        else el.textContent = 'Setup Incomplete';
+        if (st.connected) {
+          el.textContent = st.sessionActive ? 'Connected' : 'Saved (Tap to Sync)';
+        } else {
+          el.textContent = 'Ready';
+        }
       });
     }
 

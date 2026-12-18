@@ -185,7 +185,7 @@ app.use((req, res, next) => {
   if (matchedOrigin) {
     res.setHeader('Access-Control-Allow-Origin', matchedOrigin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range, X-Google-Drive-Token');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length, Content-Type');
     res.setHeader('Vary', 'Origin');
@@ -552,12 +552,28 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   }
 });
 
+function extractClientDriveToken(req: Request): string | null {
+  const raw = req.header('x-google-drive-token');
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 20 || trimmed.length > 4096) return null;
+  if (!/^[A-Za-z0-9._\-+/=]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function extractBitacornerVideoIdFromUrl(videoUrl?: string): string | null {
+  if (!videoUrl) return null;
+  const match = videoUrl.match(/\/api\/videos\/([a-zA-Z0-9_\-]+)\/stream(?:\?|$)/);
+  if (!match) return null;
+  return isValidVideoId(match[1]) ? match[1] : null;
+}
+
 // 3. Live Google Drive status, OAuth start/disconnect, user consent/revocation, personal backup, and separate verified admin destination routes
 app.get('/api/gdrive/status', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const { configured } = getGoogleDriveCredentials();
   const redirectUris = getRegisteredHttpsRedirectUris();
-  const oauthReady = configured && redirectUris.length > 0;
+  const serverOAuthReady = configured && redirectUris.length > 0;
   const personal = getPersonalDriveConnectionRecord(req.firebaseUid!);
   const consent = getUserConsentRecord(req.firebaseUid!);
   const isAdmin = isServerVerifiedAdmin(req.firebaseEmail, req.firebaseEmailVerified);
@@ -602,15 +618,14 @@ app.get('/api/gdrive/status', requireFirebaseUser, (req: AuthenticatedRequest, r
     };
   }
 
-  const message = !oauthReady
-    ? 'Google Drive backup integration setup is incomplete. OAuth credentials or HTTPS redirect URI are missing.'
-    : personal
-    ? 'Personal Google Drive is connected with narrow drive.file permission.'
-    : 'Google Drive OAuth is ready. Connect your Google Drive to back up your profile, settings, and posts.';
+  const message = personal
+    ? 'Google Drive is connected with narrow drive.file permission.'
+    : 'Ready to connect Google Drive to back up your profile, settings, posts, and video files.';
 
   res.json({
     connected: Boolean(personal),
-    configured: oauthReady,
+    configured: true,
+    serverOAuthConfigured: serverOAuthReady,
     backendAvailable: true,
     scope: DRIVE_FILE_SCOPE,
     account: personal?.record.account,
@@ -766,15 +781,32 @@ app.post('/api/gdrive/backup', requireFirebaseUser, async (req: AuthenticatedReq
     return;
   }
 
-  const body = (req.body || {}) as { consentConfirmed?: unknown; snapshot?: unknown };
+  const body = (req.body || {}) as {
+    consentConfirmed?: unknown;
+    snapshot?: unknown;
+    options?: {
+      includeProfileAndSettings?: unknown;
+      includePosts?: unknown;
+      includeVideos?: unknown;
+    };
+  };
   if (body.consentConfirmed !== true) {
     res.status(400).json({ error: 'Explicit consent confirmation is required before backing up to Google Drive.' });
     return;
   }
 
+  const includeProfileAndSettings = body.options?.includeProfileAndSettings !== false;
+  const includePosts = body.options?.includePosts !== false;
+  const includeVideos = body.options?.includeVideos !== false;
+  if (!includeProfileAndSettings && !includePosts && !includeVideos) {
+    res.status(400).json({ error: 'Select at least one category to back up.' });
+    return;
+  }
+
+  const clientDriveToken = extractClientDriveToken(req);
   const existing = getPersonalDriveConnectionRecord(req.firebaseUid!);
-  if (!existing) {
-    res.status(400).json({ error: 'Connect your Google Drive account first.' });
+  if (!clientDriveToken && !existing) {
+    res.status(401).json({ error: 'Connect or re-authorize your Google Drive account first.' });
     return;
   }
 
@@ -789,29 +821,105 @@ app.post('/api/gdrive/backup', requireFirebaseUser, async (req: AuthenticatedReq
   }
 
   try {
-    const freshTokens = await refreshGoogleDriveTokenSet(existing.tokens);
-    if (freshTokens.accessToken !== existing.tokens.accessToken) {
-      savePersonalDriveConnection({
-        uid: req.firebaseUid!,
-        account: existing.record.account,
-        tokens: freshTokens,
-      });
+    let driveAccessToken = clientDriveToken || '';
+    if (!driveAccessToken && existing) {
+      const freshTokens = await refreshGoogleDriveTokenSet(existing.tokens);
+      if (freshTokens.accessToken !== existing.tokens.accessToken) {
+        savePersonalDriveConnection({
+          uid: req.firebaseUid!,
+          account: existing.record.account,
+          tokens: freshTokens,
+        });
+      }
+      driveAccessToken = freshTokens.accessToken;
     }
 
+    let videosBackedUp = 0;
+    let videosMissing = 0;
+
+    if (includeVideos) {
+      for (const post of sanitizedPayload.posts) {
+        const videoId = extractBitacornerVideoIdFromUrl(post.videoUrl);
+        if (!videoId) continue;
+        const meta = getVideoMetaById(videoId);
+        if (!meta || meta.ownerUid !== req.firebaseUid) {
+          continue;
+        }
+        if (meta.driveFileId && DRIVE_FILE_ID_REGEX.test(meta.driveFileId)) {
+          post.videoDriveFileId = meta.driveFileId;
+          post.videoDriveUrl = `https://drive.google.com/file/d/${meta.driveFileId}/view`;
+          videosBackedUp += 1;
+          continue;
+        }
+        const diskPath = dataPathForVideo(videoId);
+        try {
+          const st = await fs.promises.stat(diskPath);
+          if (!st.isFile() || st.size <= 0) {
+            videosMissing += 1;
+            continue;
+          }
+          const uploadedVideo = await uploadVideoFileToGoogleDrive({
+            accessToken: driveAccessToken,
+            folderName: 'Bitacorner Videos',
+            fileName: `bitacorner_${meta.videoId}_${meta.fileName}`,
+            mimeType: meta.mimeType || 'video/mp4',
+            filePath: diskPath,
+            totalBytes: st.size,
+          });
+          setVideoDriveFileId(meta.videoId, uploadedVideo.fileId);
+          post.videoDriveFileId = uploadedVideo.fileId;
+          post.videoDriveUrl = `https://drive.google.com/file/d/${uploadedVideo.fileId}/view`;
+          videosBackedUp += 1;
+        } catch (vidErr) {
+          console.warn('[gdriveBackup] Real video file backup failed:', videoId, vidErr);
+          videosMissing += 1;
+        }
+      }
+    }
+
+    const postsForJson = includePosts
+      ? sanitizedPayload.posts
+      : includeVideos
+      ? sanitizedPayload.posts.filter((p) => Boolean(p.videoUrl || p.videoDriveFileId))
+      : [];
+
+    const manifestPayload = {
+      schemaVersion: sanitizedPayload.schemaVersion,
+      uid: sanitizedPayload.uid,
+      exportedAt: sanitizedPayload.exportedAt,
+      excludesMessages: true as const,
+      backedUpScope: {
+        profileAndSettings: includeProfileAndSettings,
+        posts: includePosts,
+        videos: includeVideos,
+      },
+      videosBackedUp,
+      videosMissing,
+      ...(includeProfileAndSettings
+        ? {
+            profile: sanitizedPayload.profile,
+            accountSettings: sanitizedPayload.accountSettings,
+          }
+        : {}),
+      posts: postsForJson,
+    };
+
     const uploaded = await upsertJsonBackupInGoogleDrive({
-      accessToken: freshTokens.accessToken,
+      accessToken: driveAccessToken,
       folderName: 'Bitacorner Backups',
       fileName: 'bitacorner-personal-backup.json',
-      payload: sanitizedPayload,
+      payload: manifestPayload,
     });
-    touchPersonalLastBackup(req.firebaseUid!);
+    if (existing) touchPersonalLastBackup(req.firebaseUid!);
 
     res.json({
       ok: true,
       fileId: uploaded.fileId,
       fileName: uploaded.name,
       modifiedTime: uploaded.modifiedTime,
-      postsBackedUp: sanitizedPayload.posts.length,
+      postsBackedUp: postsForJson.length,
+      videosBackedUp,
+      videosMissing,
     });
   } catch (err) {
     res.status(502).json({
@@ -1061,7 +1169,14 @@ const DRIVE_FILE_ID_REGEX = /^[a-zA-Z0-9_\-]{10,128}$/;
 const VIDEO_DRIVE_ARCHIVE_LIMIT_BYTES = 250 * 1024 * 1024;
 let cachedEnvDriveToken: { accessToken: string; expiryDateMs: number } | null = null;
 
-async function resolveVideoArchiveAccessToken(preferredUid?: string): Promise<string | null> {
+async function resolveVideoArchiveAccessToken(
+  preferredUid?: string,
+  clientAccessToken?: string | null
+): Promise<string | null> {
+  if (clientAccessToken) {
+    return clientAccessToken;
+  }
+
   const adminDest = getAdminDestinationRecord();
   if (adminDest) {
     try {
@@ -1152,7 +1267,8 @@ app.post('/api/videos/complete/:uploadId', requireFirebaseUser, async (req: Auth
     let driveFileId: string | undefined;
     if (meta.totalBytes <= VIDEO_DRIVE_ARCHIVE_LIMIT_BYTES) {
       try {
-        const archiveToken = await resolveVideoArchiveAccessToken(req.firebaseUid);
+        const clientDriveToken = extractClientDriveToken(req);
+        const archiveToken = await resolveVideoArchiveAccessToken(req.firebaseUid, clientDriveToken);
         if (archiveToken) {
           const uploadedDrive = await uploadVideoFileToGoogleDrive({
             accessToken: archiveToken,

@@ -2,6 +2,7 @@
 import routerModuleRaw from '../server/bitacornerVideoRouter.mjs?raw';
 import { apiUrl, getApiBaseUrl } from './apiBase';
 import { auth } from './firebase';
+import { getWorkspaceAccessTokenSync } from './workspace';
 import {
   VIDEO_DRIVE_FILE_ID_REGEX,
   VIDEO_MAX_BYTES,
@@ -365,6 +366,10 @@ export async function uploadVideoChunked(
     }
 
     const completeHeaders = await getBearerHeader();
+    const driveToken = getWorkspaceAccessTokenSync();
+    if (driveToken) {
+      completeHeaders['X-Google-Drive-Token'] = driveToken;
+    }
     const completeRes = await fetch(apiUrl(`/api/videos/complete/${encodeURIComponent(uploadId)}`), {
       method: 'POST',
       credentials: 'include',

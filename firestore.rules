@@ -318,6 +318,27 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: DriveBackupState (/driveBackups/{userId})
+    function isValidDriveBackupState(data, userId) {
+      return data.keys().hasAll(['uid', 'connected', 'accountEmail', 'accountName', 'includeProfileAndSettings', 'includePosts', 'includeVideos', 'lastPostsBackedUp', 'lastVideosBackedUp', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'connected', 'accountEmail', 'accountName', 'includeProfileAndSettings', 'includePosts', 'includeVideos', 'connectedAtIso', 'lastBackupAtIso', 'lastBackupFileName', 'lastPostsBackedUp', 'lastVideosBackedUp', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.connected is bool
+        && data.accountEmail is string && data.accountEmail.size() <= 160
+        && data.accountName is string && data.accountName.size() <= 120
+        && data.includeProfileAndSettings is bool
+        && data.includePosts is bool
+        && data.includeVideos is bool
+        && (!('connectedAtIso' in data) || (data.connectedAtIso is string && data.connectedAtIso.size() <= 40))
+        && (!('lastBackupAtIso' in data) || (data.lastBackupAtIso is string && data.lastBackupAtIso.size() <= 40))
+        && (!('lastBackupFileName' in data) || (data.lastBackupFileName is string && data.lastBackupFileName.size() <= 120))
+        && data.lastPostsBackedUp is int && data.lastPostsBackedUp >= 0
+        && data.lastVideosBackedUp is int && data.lastVideosBackedUp >= 0
+        && data.updatedAt is timestamp;
+    }
+
     // Validation Blueprint: Announcement (/announcements/{announcementId})
     function isValidAnnouncement(data) {
       return data.keys().hasAll(['title', 'body', 'authorUid', 'active', 'createdAt'])
@@ -906,6 +927,25 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
         allow delete: if isVerifiedUser() && isValidId(meetupId) && isValidId(userId) && isOwner(userId);
       }
+    }
+
+    // /driveBackups/{userId}
+    match /driveBackups/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidDriveBackupState(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidDriveBackupState(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['connected', 'accountEmail', 'accountName', 'includeProfileAndSettings', 'includePosts', 'includeVideos', 'connectedAtIso', 'lastBackupAtIso', 'lastBackupFileName', 'lastPostsBackedUp', 'lastVideosBackedUp', 'updatedAt']);
+      allow delete: if false;
     }
   }
 }

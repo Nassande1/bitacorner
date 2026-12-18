@@ -2626,3 +2626,91 @@ export async function removeMeetupRsvp(meetupId: string, uid: string): Promise<v
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export interface DriveBackupStateRecord {
+  uid: string;
+  connected: boolean;
+  accountEmail: string;
+  accountName: string;
+  includeProfileAndSettings: boolean;
+  includePosts: boolean;
+  includeVideos: boolean;
+  connectedAtIso?: string;
+  lastBackupAtIso?: string;
+  lastBackupFileName?: string;
+  lastPostsBackedUp: number;
+  lastVideosBackedUp: number;
+  updatedAt?: TimestampLike;
+}
+
+export async function fetchMyDriveBackupState(uid: string): Promise<DriveBackupStateRecord | null> {
+  const path = `driveBackups/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'driveBackups', uid));
+    if (!snap.exists()) return null;
+    return snap.data() as DriveBackupStateRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveMyDriveBackupState(
+  uid: string,
+  patch: Partial<Omit<DriveBackupStateRecord, 'uid' | 'updatedAt'>>
+): Promise<DriveBackupStateRecord> {
+  const ref = doc(db, 'driveBackups', uid);
+  const path = `driveBackups/${uid}`;
+  let existing: DriveBackupStateRecord | null = null;
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) existing = snap.data() as DriveBackupStateRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  const nextPayload: Record<string, unknown> = {
+    uid,
+    connected: patch.connected ?? existing?.connected ?? false,
+    accountEmail: (patch.accountEmail ?? existing?.accountEmail ?? '').slice(0, 160),
+    accountName: (patch.accountName ?? existing?.accountName ?? '').slice(0, 120),
+    includeProfileAndSettings:
+      patch.includeProfileAndSettings ?? existing?.includeProfileAndSettings ?? true,
+    includePosts: patch.includePosts ?? existing?.includePosts ?? true,
+    includeVideos: patch.includeVideos ?? existing?.includeVideos ?? true,
+    lastPostsBackedUp: Math.max(
+      0,
+      Math.floor(patch.lastPostsBackedUp ?? existing?.lastPostsBackedUp ?? 0)
+    ),
+    lastVideosBackedUp: Math.max(
+      0,
+      Math.floor(patch.lastVideosBackedUp ?? existing?.lastVideosBackedUp ?? 0)
+    ),
+    updatedAt: serverTimestamp(),
+  };
+
+  const connectedAtIso = patch.connectedAtIso ?? existing?.connectedAtIso;
+  if (connectedAtIso) nextPayload.connectedAtIso = connectedAtIso.slice(0, 40);
+  const lastBackupAtIso = patch.lastBackupAtIso ?? existing?.lastBackupAtIso;
+  if (lastBackupAtIso) nextPayload.lastBackupAtIso = lastBackupAtIso.slice(0, 40);
+  const lastBackupFileName = patch.lastBackupFileName ?? existing?.lastBackupFileName;
+  if (lastBackupFileName) nextPayload.lastBackupFileName = lastBackupFileName.slice(0, 120);
+
+  if (!existing) {
+    try {
+      await setDoc(ref, nextPayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  } else {
+    const updatePayload = { ...nextPayload };
+    delete updatePayload.uid;
+    try {
+      await updateDoc(ref, updatePayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  return nextPayload as unknown as DriveBackupStateRecord;
+}
+

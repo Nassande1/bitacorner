@@ -306,6 +306,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["meetupId", "uid", "name", "username", "status", "updatedAt"]
+    },
+    "DriveBackupState": {
+      "title": "DriveBackupState",
+      "description": "Durable owner-only Google Drive connection summary, selective backup preferences, and last backup metadata (never stores tokens or messages).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "connected": { "type": "boolean" },
+        "accountEmail": { "type": "string", "maxLength": 160 },
+        "accountName": { "type": "string", "maxLength": 120 },
+        "includeProfileAndSettings": { "type": "boolean" },
+        "includePosts": { "type": "boolean" },
+        "includeVideos": { "type": "boolean" },
+        "connectedAtIso": { "type": "string", "maxLength": 40 },
+        "lastBackupAtIso": { "type": "string", "maxLength": 40 },
+        "lastBackupFileName": { "type": "string", "maxLength": 120 },
+        "lastPostsBackedUp": { "type": "integer", "minimum": 0 },
+        "lastVideosBackedUp": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "connected", "accountEmail", "accountName", "includeProfileAndSettings", "includePosts", "includeVideos", "lastPostsBackedUp", "lastVideosBackedUp", "updatedAt"]
     }
   },
   "firestore": {
@@ -392,6 +413,10 @@
     "/meetups/{meetupId}/rsvps/{userId}": {
       "schema": { "$ref": "#/entities/MeetupRsvp" },
       "description": "Member RSVP status for meetup events."
+    },
+    "/driveBackups/{userId}": {
+      "schema": { "$ref": "#/entities/DriveBackupState" },
+      "description": "Durable owner-only Google Drive connection summary and backup history."
     }
   }
 }

@@ -60,6 +60,8 @@ export interface SanitizedBackupPost {
   videoMime?: string;
   videoSize?: number;
   videoDurationSec?: number;
+  videoDriveFileId?: string;
+  videoDriveUrl?: string;
   createdAtSec?: number;
   updatedAtSec?: number;
 }
@@ -783,6 +785,11 @@ export function sanitizeUserBackupPayload(
       postObj['videoDurationSec'] >= 0
     ) {
       post.videoDurationSec = Math.round(postObj['videoDurationSec']);
+    }
+    const videoDriveFileId = asTrimmedString(postObj['videoDriveFileId'], 128);
+    if (videoDriveFileId && /^[a-zA-Z0-9_\-]{10,128}$/.test(videoDriveFileId)) {
+      post.videoDriveFileId = videoDriveFileId;
+      post.videoDriveUrl = `https://drive.google.com/file/d/${videoDriveFileId}/view`;
     }
     if (typeof postObj['createdAtSec'] === 'number' && Number.isFinite(postObj['createdAtSec'])) {
       post.createdAtSec = Math.floor(postObj['createdAtSec']);

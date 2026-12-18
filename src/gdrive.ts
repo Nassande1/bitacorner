@@ -1,5 +1,11 @@
-import { apiUrl, getApiBaseUrl } from './apiBase';
+import { apiUrl } from './apiBase';
 import { auth } from './firebase';
+import { fetchMyDriveBackupState, saveMyDriveBackupState } from './services';
+import {
+  clearWorkspaceAccessToken,
+  connectWorkspaceWithGoogle,
+  getWorkspaceAccessTokenSync,
+} from './workspace';
 
 export interface AdminConsentedUserSummary {
   uid: string;
@@ -23,8 +29,15 @@ export interface AdminDriveDestinationStatus {
   consentedUsers: AdminConsentedUserSummary[];
 }
 
+export interface DriveBackupOptions {
+  includeProfileAndSettings: boolean;
+  includePosts: boolean;
+  includeVideos: boolean;
+}
+
 export interface GoogleDriveStatus {
   connected: boolean;
+  sessionActive: boolean;
   configured: boolean;
   backendAvailable: boolean;
   scope?: string;
@@ -34,6 +47,12 @@ export interface GoogleDriveStatus {
     email: string;
   };
   lastBackupAt?: string | null;
+  lastBackupSummary?: {
+    fileName?: string;
+    postsBackedUp: number;
+    videosBackedUp: number;
+  };
+  preferences: DriveBackupOptions;
   consent?: {
     optedIn: boolean;
     consentedAt: string | null;
@@ -88,132 +107,168 @@ async function getRequiredIdToken(): Promise<string> {
   return user.getIdToken();
 }
 
-export async function getGoogleDriveStatus(): Promise<GoogleDriveStatus> {
-  const user = auth.currentUser;
-  if (!user) {
-    return { connected: false, configured: false, backendAvailable: false };
-  }
+async function fetchDriveAccountFromToken(
+  accessToken: string,
+  fallbackDisplayName: string,
+  fallbackEmail: string
+): Promise<{ displayName: string; email: string }> {
   try {
-    const token = await user.getIdToken();
-    const res = await fetch(apiUrl('/api/gdrive/status'), {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: 'no-store',
-    });
+    const res = await fetch(
+      'https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)',
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
     if (!res.ok) {
-      return { connected: false, configured: false, backendAvailable: true };
+      return { displayName: fallbackDisplayName, email: fallbackEmail };
     }
-    const data = (await res.json()) as Partial<GoogleDriveStatus>;
+    const data = (await res.json()) as {
+      user?: { displayName?: string; emailAddress?: string };
+    };
     return {
-      connected: Boolean(data.connected),
-      configured: Boolean(data.configured),
-      backendAvailable: true,
-      scope: data.scope,
-      message: data.message,
-      account: data.account,
-      lastBackupAt: data.lastBackupAt ?? null,
-      consent: data.consent,
-      isAdmin: Boolean(data.isAdmin),
-      adminEmail: data.adminEmail,
-      adminDestination: data.adminDestination,
+      displayName: (data.user?.displayName || fallbackDisplayName || 'Google Drive').trim(),
+      email: (data.user?.emailAddress || fallbackEmail || '').trim(),
     };
   } catch {
-    return { connected: false, configured: false, backendAvailable: false };
+    return { displayName: fallbackDisplayName || 'Google Drive', email: fallbackEmail };
   }
+}
+
+export async function getGoogleDriveStatus(): Promise<GoogleDriveStatus> {
+  const user = auth.currentUser;
+  const defaultPrefs: DriveBackupOptions = {
+    includeProfileAndSettings: true,
+    includePosts: true,
+    includeVideos: true,
+  };
+  if (!user) {
+    return {
+      connected: false,
+      sessionActive: false,
+      configured: true,
+      backendAvailable: false,
+      preferences: defaultPrefs,
+    };
+  }
+
+  const [fsState, serverStatus] = await Promise.all([
+    fetchMyDriveBackupState(user.uid).catch(() => null),
+    (async () => {
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch(apiUrl('/api/gdrive/status'), {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        if (!res.ok) return { ok: false, data: {} as Partial<GoogleDriveStatus> };
+        return { ok: true, data: (await res.json()) as Partial<GoogleDriveStatus> };
+      } catch {
+        return { ok: false, data: {} as Partial<GoogleDriveStatus> };
+      }
+    })(),
+  ]);
+
+  const data = serverStatus.data;
+  const liveClientToken = getWorkspaceAccessTokenSync();
+  const sessionActive = Boolean(liveClientToken || data.connected);
+  const connected = Boolean(fsState?.connected || data.connected || liveClientToken);
+
+  const accountEmail =
+    fsState?.accountEmail || data.account?.email || user.email || '';
+  const accountName =
+    fsState?.accountName || data.account?.displayName || user.displayName || 'Google Drive';
+
+  const preferences: DriveBackupOptions = {
+    includeProfileAndSettings: fsState?.includeProfileAndSettings ?? true,
+    includePosts: fsState?.includePosts ?? true,
+    includeVideos: fsState?.includeVideos ?? true,
+  };
+
+  return {
+    connected,
+    sessionActive,
+    configured: true,
+    backendAvailable: serverStatus.ok,
+    scope: data.scope || 'https://www.googleapis.com/auth/drive.file',
+    message: connected
+      ? sessionActive
+        ? 'Google Drive is connected and ready to back up data & video files.'
+        : 'Connection saved in your account. Click Upload Backup to refresh Google access and sync.'
+      : data.message ||
+        'Ready to connect your Google Drive account to back up profile, settings, posts, and real video files.',
+    account: connected ? { displayName: accountName, email: accountEmail } : undefined,
+    lastBackupAt: fsState?.lastBackupAtIso || data.lastBackupAt || null,
+    lastBackupSummary: fsState?.lastBackupAtIso
+      ? {
+          fileName: fsState.lastBackupFileName,
+          postsBackedUp: fsState.lastPostsBackedUp ?? 0,
+          videosBackedUp: fsState.lastVideosBackedUp ?? 0,
+        }
+      : undefined,
+    preferences,
+    consent: data.consent,
+    isAdmin: Boolean(data.isAdmin),
+    adminEmail: data.adminEmail,
+    adminDestination: data.adminDestination,
+  };
 }
 
 export async function connectGoogleDrive(target: 'personal' | 'admin' = 'personal'): Promise<void> {
-  const token = await getRequiredIdToken();
-  const res = await fetch(apiUrl('/api/gdrive/connect/start'), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    credentials: 'include',
-    body: JSON.stringify({ target }),
-  });
-  const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
-  if (!res.ok || !data.url) {
-    throw new Error(data.error || 'Could not start Google Drive authorization.');
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Sign in with Google first.');
   }
-
-  const popup = window.open(
-    data.url,
-    'bitacorner_gdrive_oauth',
-    'width=520,height=660,menubar=no,toolbar=no,location=yes,status=no'
+  const { user, accessToken } = await connectWorkspaceWithGoogle();
+  const account = await fetchDriveAccountFromToken(
+    accessToken,
+    user.displayName || 'Google Drive',
+    user.email || ''
   );
-  if (!popup) {
-    throw new Error('Browser blocked the Google Drive sign-in popup. Please allow popups and try again.');
+  if (target === 'personal') {
+    await saveMyDriveBackupState(user.uid, {
+      connected: true,
+      accountEmail: account.email,
+      accountName: account.displayName,
+      connectedAtIso: new Date().toISOString(),
+    });
   }
-
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      window.removeEventListener('message', onMessage);
-      window.clearInterval(closedWatcher);
-      window.clearTimeout(timeoutId);
-    };
-
-    let expectedApiOrigin = window.location.origin;
-    const configuredApiBase = getApiBaseUrl();
-    if (configuredApiBase) {
-      try {
-        expectedApiOrigin = new URL(configuredApiBase, window.location.origin).origin;
-      } catch {
-        // Keep current origin fallback
-      }
-    }
-
-    const onMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin && event.origin !== expectedApiOrigin) return;
-      if (event.source && event.source !== popup) return;
-      const msg = event.data as { type?: string; error?: string } | null;
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'OAUTH_AUTH_SUCCESS') {
-        settled = true;
-        cleanup();
-        resolve();
-      } else if (msg.type === 'OAUTH_AUTH_ERROR') {
-        settled = true;
-        cleanup();
-        reject(new Error(msg.error || 'Google Drive authorization failed.'));
-      }
-    };
-
-    const closedWatcher = window.setInterval(() => {
-      if (!settled && popup.closed) {
-        settled = true;
-        cleanup();
-        reject(new Error('Google Drive authorization window was closed before completing.'));
-      }
-    }, 500);
-
-    const timeoutId = window.setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        reject(new Error('Google Drive authorization timed out.'));
-      }
-    }, 5 * 60 * 1000);
-
-    window.addEventListener('message', onMessage);
-  });
 }
 
 export async function disconnectGoogleDrive(target: 'personal' | 'admin' = 'personal'): Promise<void> {
-  const token = await getRequiredIdToken();
-  const res = await fetch(apiUrl('/api/gdrive/disconnect'), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ target }),
-  });
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Could not disconnect Google Drive.');
+  const user = auth.currentUser;
+  clearWorkspaceAccessToken();
+
+  if (user && target === 'personal') {
+    await saveMyDriveBackupState(user.uid, {
+      connected: false,
+    }).catch(() => undefined);
   }
+
+  if (user) {
+    try {
+      const token = await user.getIdToken();
+      await fetch(apiUrl('/api/gdrive/disconnect'), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ target }),
+      });
+    } catch {
+      // Non-fatal if legacy server session doesn't exist
+    }
+  }
+}
+
+export async function saveDriveBackupPreferences(options: DriveBackupOptions): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  await saveMyDriveBackupState(user.uid, {
+    includeProfileAndSettings: options.includeProfileAndSettings,
+    includePosts: options.includePosts,
+    includeVideos: options.includeVideos,
+  });
 }
 
 export async function updateAdminBackupConsent(
@@ -247,34 +302,105 @@ export async function updateAdminBackupConsent(
 
 export async function backupToGoogleDrive(
   consentConfirmed: boolean,
-  snapshot: BackupSnapshotInput
-): Promise<{ fileName: string; postsBackedUp: number; modifiedTime: string }> {
+  snapshot: BackupSnapshotInput,
+  options: DriveBackupOptions = {
+    includeProfileAndSettings: true,
+    includePosts: true,
+    includeVideos: true,
+  }
+): Promise<{
+  fileName: string;
+  postsBackedUp: number;
+  videosBackedUp: number;
+  videosMissing: number;
+  modifiedTime: string;
+}> {
   if (!consentConfirmed) {
     throw new Error('Confirm consent before uploading your personal backup.');
   }
-  const token = await getRequiredIdToken();
-  const res = await fetch(apiUrl('/api/gdrive/backup'), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ consentConfirmed: true, snapshot }),
-  });
+  if (!options.includeProfileAndSettings && !options.includePosts && !options.includeVideos) {
+    throw new Error('Select at least one category to back up.');
+  }
+
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sign in with Google first.');
+  }
+
+  let driveToken = getWorkspaceAccessTokenSync();
+  if (!driveToken) {
+    const authRes = await connectWorkspaceWithGoogle();
+    driveToken = authRes.accessToken;
+    const account = await fetchDriveAccountFromToken(
+      driveToken,
+      authRes.user.displayName || 'Google Drive',
+      authRes.user.email || ''
+    );
+    await saveMyDriveBackupState(user.uid, {
+      connected: true,
+      accountEmail: account.email,
+      accountName: account.displayName,
+      connectedAtIso: new Date().toISOString(),
+    }).catch(() => undefined);
+  }
+
+  const idToken = await user.getIdToken();
+
+  const runServerBackup = async (gToken: string) =>
+    fetch(apiUrl('/api/gdrive/backup'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'X-Google-Drive-Token': gToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        consentConfirmed: true,
+        snapshot,
+        options,
+      }),
+    });
+
+  let res = await runServerBackup(driveToken);
+  if (res.status === 401 || res.status === 502) {
+    // Refresh expired Google access token once cleanly via client OAuth
+    const authRes = await connectWorkspaceWithGoogle();
+    driveToken = authRes.accessToken;
+    res = await runServerBackup(driveToken);
+  }
+
   const data = (await res.json().catch(() => ({}))) as {
     fileName?: string;
     postsBackedUp?: number;
+    videosBackedUp?: number;
+    videosMissing?: number;
     modifiedTime?: string;
     error?: string;
   };
   if (!res.ok) {
     throw new Error(data.error || 'Google Drive backup failed.');
   }
-  return {
+
+  const result = {
     fileName: data.fileName || 'bitacorner-personal-backup.json',
     postsBackedUp: Number(data.postsBackedUp ?? 0),
+    videosBackedUp: Number(data.videosBackedUp ?? 0),
+    videosMissing: Number(data.videosMissing ?? 0),
     modifiedTime: data.modifiedTime || new Date().toISOString(),
   };
+
+  await saveMyDriveBackupState(user.uid, {
+    connected: true,
+    includeProfileAndSettings: options.includeProfileAndSettings,
+    includePosts: options.includePosts,
+    includeVideos: options.includeVideos,
+    lastBackupAtIso: result.modifiedTime,
+    lastBackupFileName: result.fileName,
+    lastPostsBackedUp: result.postsBackedUp,
+    lastVideosBackedUp: result.videosBackedUp,
+  }).catch(() => undefined);
+
+  return result;
 }
 
 export async function verifyAdminDriveDestination(
