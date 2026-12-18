@@ -1286,12 +1286,13 @@ export async function updatePost(
 }
 
 export async function deletePost(postId: string, authorUid?: string): Promise<void> {
+  if (!postId || !auth.currentUser) return;
   try {
     await deleteDoc(doc(db, 'posts', postId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `posts/${postId}`);
   }
-  if (authorUid) {
+  if (authorUid && authorUid === auth.currentUser.uid) {
     try {
       await deleteDoc(doc(db, 'followerFeeds', authorUid, 'posts', postId));
     } catch (error) {

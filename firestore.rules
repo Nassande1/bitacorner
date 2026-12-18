@@ -511,7 +511,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'visibility', 'updatedAt']);
-      allow delete: if isVerifiedUser() && isValidId(postId) && existing().authorUid == request.auth.uid;
+      allow delete: if isVerifiedUser()
+        && isValidId(postId)
+        && (resource == null || existing().authorUid == request.auth.uid);
 
       function canReadParentPost() {
         return isSignedIn()

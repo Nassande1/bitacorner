@@ -3608,14 +3608,35 @@ function bindPostCardActions(container: HTMLElement): void {
   container.querySelectorAll<HTMLButtonElement>('[data-delete-post]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.deletePost;
-      if (!id) return;
+      if (!id || btn.disabled) return;
       const post = postsList.find((p) => p.id === id);
-      const serverVideoId = extractServerVideoId(post?.videoUrl);
-      await deletePost(id, currentUser?.uid);
-      if (serverVideoId) {
-        void deleteServerVideoById(serverVideoId);
+      if (post && currentUser && post.authorUid !== currentUser.uid) {
+        toast('You can only delete your own posts.');
+        return;
       }
-      toast('Post deleted');
+      const serverVideoId = extractServerVideoId(post?.videoUrl);
+      btn.disabled = true;
+      btn.textContent = 'Deleting...';
+      try {
+        await deletePost(id, currentUser?.uid);
+        publicPostsCache = publicPostsCache.filter((p) => p.id !== id);
+        myPostsCache = myPostsCache.filter((p) => p.id !== id);
+        followerPostsCache = followerPostsCache.filter((p) => p.id !== id);
+        rebuildMergedPosts();
+        if (activeTab === 'Timeline') {
+          renderTimelineListOnly(searchInputEl.value);
+        } else if (activeTab === 'Account' && activeAccountSubtab === 'Profile') {
+          renderProfilePostsOnly();
+        }
+        if (serverVideoId) {
+          void deleteServerVideoById(serverVideoId);
+        }
+        toast('Post deleted');
+      } catch {
+        btn.disabled = false;
+        btn.textContent = 'Delete';
+        toast('Could not delete post right now. Please try again.');
+      }
     });
   });
   container.querySelectorAll<HTMLButtonElement>('[data-share-post]').forEach((btn) => {
