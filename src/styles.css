@@ -4490,6 +4490,58 @@ textarea {
   height: 18px;
 }
 
+html,
+body {
+  overflow-x: clip;
+}
+
+@media (max-width: 374px) {
+  .topbar {
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .topbar .brand {
+    font-size: 16px;
+    gap: 6px;
+  }
+
+  .topbar .brandmark {
+    width: 27px;
+    height: 27px;
+    font-size: 14px;
+  }
+
+  .top-actions {
+    gap: 2px;
+  }
+
+  .top-actions .icon-btn {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 4px;
+  }
+
+  .pwa-install-btn {
+    padding: 5px 8px;
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .searchwrap {
+    padding: 10px 12px 6px;
+  }
+
+  .landing-topbar-inner {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .landing-main {
+    padding: 20px 14px 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
