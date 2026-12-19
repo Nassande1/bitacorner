@@ -327,7 +327,7 @@ export function isFragileSignInBrowser(): boolean {
     window.matchMedia?.('(display-mode: standalone)').matches ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true;
   const isShieldedOrInApp =
-    /(AIBrowser|AI[\s_-]?Browser|FBAN|FBAV|Instagram|Line\/|MicroMessenger|SamsungBrowser|OPR\/|Opera|UCBrowser|MiuiBrowser|HeyTapBrowser|VivoBrowser|DuckDuckGo|;\s*wv\))/i.test(
+    /(AIBrowser|AI[\s_-]?Browser|XBrowser|X[\s_-]?Browser|Twitter|FBAN|FBAV|Instagram|Line\/|MicroMessenger|SamsungBrowser|OPR\/|Opera|UCBrowser|MiuiBrowser|HeyTapBrowser|VivoBrowser|DuckDuckGo|;\s*wv\))/i.test(
       ua
     );
   const isIOSDevice = /iP(hone|ad|od)/i.test(ua);
