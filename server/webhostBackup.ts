@@ -286,3 +286,32 @@ export async function uploadVideoFileToWebhost(input: {
     fileStream.destroy();
   }
 }
+
+export async function fetchVideoStreamFromWebhost(input: {
+  config: WebhostBackupConfig;
+  fileName: string;
+  rangeHeader?: string;
+  method?: 'GET' | 'HEAD';
+  fetchImpl?: typeof fetch;
+}): Promise<Response | null> {
+  if (!input.config.configured) return null;
+  const safeName = sanitizeBackupFileName(input.fileName);
+  if (!safeName) return null;
+  const target = new URL(input.config.url);
+  target.searchParams.set('video', safeName);
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${input.config.token}`,
+  };
+  if (input.rangeHeader) {
+    headers['Range'] = input.rangeHeader;
+  }
+  const res = await fetchImpl(target.toString(), {
+    method: input.method || 'GET',
+    headers,
+    redirect: 'error',
+  });
+  if (res.status === 404) return null;
+  if (!res.ok && res.status !== 206) return null;
+  return res;
+}

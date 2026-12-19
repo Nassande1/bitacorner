@@ -56,6 +56,7 @@ import {
 } from './server/gdriveApi.ts';
 import {
   checkWebhostBackupHealth,
+  fetchVideoStreamFromWebhost,
   getWebhostBackupConfig,
   uploadJsonBackupToWebhost,
   uploadVideoFileToWebhost,
@@ -1551,6 +1552,31 @@ app.get('/api/videos/:videoId/info', async (req, res) => {
     }
   }
 
+  const webhostCfg = getWebhostBackupConfig();
+  if (webhostCfg.configured && isValidVideoId(videoId)) {
+    try {
+      const whRes = await fetchVideoStreamFromWebhost({
+        config: webhostCfg,
+        fileName: `${videoId}.mp4`,
+        method: 'HEAD',
+      });
+      if (whRes) {
+        const sizeHeader = Number(whRes.headers.get('content-length') || '0');
+        res.json({
+          videoId,
+          exists: true,
+          size: Number.isFinite(sizeHeader) && sizeHeader > 0 ? sizeHeader : meta?.totalBytes || 0,
+          mimeType: meta?.mimeType || whRes.headers.get('content-type') || 'video/mp4',
+          durationSec: meta?.durationSec || 0,
+          source: 'spaceship',
+        });
+        return;
+      }
+    } catch {
+      // Fall through to 404
+    }
+  }
+
   res.status(404).json({ videoId, exists: false, error: 'Video stream unavailable' });
 });
 
@@ -1626,6 +1652,46 @@ app.get('/api/videos/:videoId/stream', async (req, res) => {
   }
 
   if (!localFound) {
+    const webhostCfg = getWebhostBackupConfig();
+    if (webhostCfg.configured && isValidVideoId(videoId)) {
+      try {
+        const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : undefined;
+        const whRes = await fetchVideoStreamFromWebhost({
+          config: webhostCfg,
+          fileName: `${videoId}.mp4`,
+          rangeHeader,
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        });
+        if (whRes) {
+          res.status(whRes.status);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Type', meta?.mimeType || whRes.headers.get('content-type') || 'video/mp4');
+          res.setHeader('Content-Disposition', 'inline');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+          res.setHeader('Vary', 'Origin, Range');
+          const upstreamRange = whRes.headers.get('content-range');
+          const upstreamLen = whRes.headers.get('content-length');
+          if (upstreamRange) res.setHeader('Content-Range', upstreamRange);
+          if (upstreamLen) res.setHeader('Content-Length', upstreamLen);
+          if (req.method === 'HEAD' || !whRes.body) {
+            res.end();
+            return;
+          }
+          const nodeStream = Readable.fromWeb(whRes.body as unknown as NodeWebReadableStream<Uint8Array>);
+          nodeStream.on('error', () => {
+            if (!res.headersSent) res.status(500).end();
+            else res.end();
+          });
+          res.on('close', () => nodeStream.destroy());
+          nodeStream.pipe(res);
+          return;
+        }
+      } catch {
+        // Fall through to 404
+      }
+    }
     res.setHeader('Cache-Control', 'no-store');
     res.status(404).json({ error: 'Video not found', code: 'VIDEO_NOT_FOUND' });
     return;

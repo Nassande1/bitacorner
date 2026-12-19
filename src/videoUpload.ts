@@ -11,6 +11,13 @@ import {
   formatVideoDuration,
   isValidMediaImageUrl,
 } from './validation';
+import {
+  DEFAULT_ADAPTIVE_CHUNK_BYTES,
+  MAX_ADAPTIVE_CHUNK_BYTES,
+  MIN_ADAPTIVE_CHUNK_BYTES,
+  computeAdaptiveChunkSize,
+  formatEtaShort,
+} from './videoUploadUtils';
 
 export function resolveVideoStreamUrl(storedUrl: string, driveFileId?: string): string {
   const clean = storedUrl.trim();
@@ -220,6 +227,8 @@ export interface VideoUploadProgress {
   uploadedBytes: number;
   totalBytes: number;
   percent: number;
+  bytesPerSec?: number;
+  etaLabel?: string;
 }
 
 export interface UploadedVideoResult {
@@ -294,7 +303,11 @@ export async function uploadVideoChunked(
   }
 
   const { uploadId, videoId } = initData;
-  let activeChunkSize = Math.max(256 * 1024, Math.min(1024 * 1024, initData.chunkSize || 768 * 1024));
+  let activeChunkSize = Math.max(
+    MIN_ADAPTIVE_CHUNK_BYTES,
+    Math.min(MAX_ADAPTIVE_CHUNK_BYTES, initData.chunkSize || DEFAULT_ADAPTIVE_CHUNK_BYTES)
+  );
+  let smoothedBps = 0;
 
   try {
     let offset = 0;
@@ -306,6 +319,8 @@ export async function uploadVideoChunked(
       let attempt = 0;
       let chunkDone = false;
       let uploadedEnd = offset;
+      let chunkBytesSent = 0;
+      let chunkElapsedMs = 0;
       while (!chunkDone) {
         attempt += 1;
         const end = Math.min(info.file.size, offset + activeChunkSize);
@@ -323,6 +338,7 @@ export async function uploadVideoChunked(
             throw readErr;
           }
           const headers = await getBearerHeader(attempt > 1);
+          const chunkStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
           const chunkRes = await fetch(
             apiUrl(`/api/videos/chunk/${encodeURIComponent(uploadId)}?offset=${offset}`),
             {
@@ -344,24 +360,38 @@ export async function uploadVideoChunked(
             }
             throw new Error(errBody.error || `Chunk upload failed (${chunkRes.status})`);
           }
+          const chunkEndMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          chunkBytesSent = chunkBuffer.byteLength;
+          chunkElapsedMs = Math.max(1, chunkEndMs - chunkStartMs);
           uploadedEnd = end;
           chunkDone = true;
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') throw err;
           if (err instanceof Error && err.message.includes('revoked read access')) throw err;
           if (attempt >= 4) throw err;
-          if (activeChunkSize > 256 * 1024) {
-            activeChunkSize = Math.max(256 * 1024, Math.floor(activeChunkSize / 2));
+          if (activeChunkSize > MIN_ADAPTIVE_CHUNK_BYTES) {
+            activeChunkSize = Math.max(MIN_ADAPTIVE_CHUNK_BYTES, Math.floor(activeChunkSize / 2));
           }
           await new Promise((r) => window.setTimeout(r, 600 * attempt));
         }
       }
 
+      if (chunkBytesSent > 0 && chunkElapsedMs > 0) {
+        const instantBps = chunkBytesSent / (chunkElapsedMs / 1000);
+        smoothedBps = smoothedBps > 0 ? smoothedBps * 0.65 + instantBps * 0.35 : instantBps;
+        activeChunkSize = computeAdaptiveChunkSize(activeChunkSize, chunkBytesSent, chunkElapsedMs);
+      }
+
       offset = uploadedEnd;
+      const remainingBytes = Math.max(0, info.file.size - offset);
       options.onProgress?.({
         uploadedBytes: offset,
         totalBytes: info.file.size,
         percent: Math.min(100, Math.round((offset / info.file.size) * 100)),
+        ...(smoothedBps > 0 ? { bytesPerSec: smoothedBps } : {}),
+        ...(smoothedBps > 0 && remainingBytes > 0
+          ? { etaLabel: formatEtaShort(remainingBytes, smoothedBps) }
+          : {}),
       });
     }
 

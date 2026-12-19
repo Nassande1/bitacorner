@@ -94,7 +94,88 @@ if (!is_file($denyFile)) {
 
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 
-if ($method === 'GET') {
+if ($method === 'GET' || $method === 'HEAD') {
+    $requestedVideo = isset($_GET['video']) && is_string($_GET['video']) ? trim($_GET['video']) : '';
+    if ($requestedVideo !== '') {
+        if (
+            str_contains($requestedVideo, '..') ||
+            str_contains($requestedVideo, '/') ||
+            str_contains($requestedVideo, '\\') ||
+            !preg_match('/^[a-zA-Z0-9._-]{1,120}$/', $requestedVideo)
+        ) {
+            respond(400, ['ok' => false, 'error' => 'Invalid video file name.']);
+        }
+        $vExt = strtolower(pathinfo($requestedVideo, PATHINFO_EXTENSION));
+        $videoExts = ['mp4', 'webm', 'mov', 'm4v', '3gp', 'mkv'];
+        if (!in_array($vExt, $videoExts, true)) {
+            respond(400, ['ok' => false, 'error' => 'Unsupported video type.']);
+        }
+        $videosDir = realpath($realStorage . '/videos');
+        if ($videosDir === false || !str_starts_with($videosDir, $realStorage . DIRECTORY_SEPARATOR)) {
+            respond(404, ['ok' => false, 'error' => 'Video not found.']);
+        }
+        $filePath = realpath($videosDir . DIRECTORY_SEPARATOR . $requestedVideo);
+        if (
+            $filePath === false ||
+            !is_file($filePath) ||
+            !str_starts_with($filePath, $videosDir . DIRECTORY_SEPARATOR)
+        ) {
+            respond(404, ['ok' => false, 'error' => 'Video not found.']);
+        }
+        $fileSize = (int) filesize($filePath);
+        $mimeMap = [
+            'mp4' => 'video/mp4',
+            'm4v' => 'video/mp4',
+            'webm' => 'video/webm',
+            'mov' => 'video/quicktime',
+            '3gp' => 'video/3gpp',
+            'mkv' => 'video/x-matroska',
+        ];
+        header('Content-Type: ' . ($mimeMap[$vExt] ?? 'video/mp4'));
+        header('Accept-Ranges: bytes');
+        header('Content-Disposition: inline');
+        header('Cache-Control: public, max-age=3600');
+
+        $range = $_SERVER['HTTP_RANGE'] ?? '';
+        if ($range !== '' && preg_match('/^bytes=(\d*)-(\d*)$/', trim($range), $rm)) {
+            if ($rm[1] === '' && $rm[2] !== '') {
+                $suffix = (int) $rm[2];
+                $start = max(0, $fileSize - $suffix);
+                $end = $fileSize - 1;
+            } else {
+                $start = (int) $rm[1];
+                $end = $rm[2] === '' ? $fileSize - 1 : min($fileSize - 1, (int) $rm[2]);
+            }
+            if ($start < 0 || $start >= $fileSize || $end < $start) {
+                http_response_code(416);
+                header('Content-Range: bytes */' . $fileSize);
+                exit;
+            }
+            $length = $end - $start + 1;
+            http_response_code(206);
+            header("Content-Range: bytes $start-$end/$fileSize");
+            header('Content-Length: ' . $length);
+            if ($method === 'HEAD') exit;
+            $fh = @fopen($filePath, 'rb');
+            if ($fh === false) exit;
+            fseek($fh, $start);
+            $remaining = $length;
+            while ($remaining > 0 && !feof($fh)) {
+                $read = fread($fh, min(65536, $remaining));
+                if ($read === false) break;
+                echo $read;
+                $remaining -= strlen($read);
+            }
+            fclose($fh);
+            exit;
+        }
+
+        header('Content-Length: ' . $fileSize);
+        if ($method === 'HEAD') exit;
+        readfile($filePath);
+        exit;
+    }
+
     $entries = @scandir($realStorage) ?: [];
     $fileCount = 0;
     foreach ($entries as $entry) {

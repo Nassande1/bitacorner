@@ -220,6 +220,12 @@ import {
   shouldPreserveVideoPlayback,
 } from './videoPlayerUtils';
 import {
+  formatUploadSpeed,
+  getCodecCompatibilityHint,
+  getVideoFeedPlaybackMode,
+  setVideoFeedPlaybackMode,
+} from './videoUploadUtils';
+import {
   CHAT_REACTION_EMOJIS,
   CHAT_TONES,
   CHAT_WALLPAPERS,
@@ -3443,8 +3449,10 @@ function renderPostCardHtml(post: PostRecord, highlightNew = false): string {
               const posterAttr = isValidMediaImageUrl(post.videoPosterDataUrl)
                 ? ` poster="${escapeHtml(post.videoPosterDataUrl)}"`
                 : '';
-              return `<div class="video-post-frame" data-video-frame data-video-url="${escapeHtml(resolvedStreamUrl)}" data-video-id="${escapeHtml(serverVideoId)}" data-video-drive-id="${escapeHtml(post.videoDriveFileId || '')}">
-               <video class="video-post-player" controls playsinline webkit-playsinline x5-playsinline="true" x5-video-player-type="h5" preload="metadata"${posterAttr} src="${escapeHtml(resolvedStreamUrl)}"></video>
+              return `<div class="video-post-frame" data-video-frame data-video-post-id="${escapeHtml(post.id)}" data-video-url="${escapeHtml(resolvedStreamUrl)}" data-video-id="${escapeHtml(serverVideoId)}" data-video-drive-id="${escapeHtml(post.videoDriveFileId || '')}">
+               <video class="video-post-player" controls muted playsinline webkit-playsinline x5-playsinline="true" x5-video-player-type="h5" preload="metadata"${posterAttr} src="${escapeHtml(resolvedStreamUrl)}"></video>
+               <button type="button" class="video-mute-btn" data-video-mute aria-label="Unmute video" aria-pressed="true" title="Sound off — tap to unmute">🔇</button>
+               <span class="video-heart-burst" aria-hidden="true">♥</span>
                <div class="video-status-banner" hidden></div>
              </div>
              ${metaParts ? `<div class="video-meta-row"><span>${escapeHtml(metaParts)}</span></div>` : ''}`;
@@ -3759,13 +3767,86 @@ function bindPostCardActions(container: HTMLElement): void {
     });
   });
 
-  container.querySelectorAll<HTMLElement>('[data-video-frame]').forEach((frame) => {
+  const prevObserver = (window as unknown as { __bitacornerVideoIo?: IntersectionObserver }).__bitacornerVideoIo;
+  if (prevObserver) prevObserver.disconnect();
+
+  const videoFrames = Array.from(container.querySelectorAll<HTMLElement>('[data-video-frame]'));
+  const manualPausedVideos = new WeakSet<HTMLVideoElement>();
+  const videoAutoplayActive = new WeakSet<HTMLVideoElement>();
+
+  const updateMuteBtn = (btn: HTMLButtonElement | null, videoEl: HTMLVideoElement) => {
+    if (!btn) return;
+    const isMuted = videoEl.muted || videoEl.volume === 0;
+    btn.textContent = isMuted ? '🔇' : '🔊';
+    btn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
+    btn.setAttribute('aria-label', isMuted ? 'Unmute video' : 'Mute video');
+    btn.title = isMuted ? 'Sound off — tap to unmute' : 'Sound on — tap to mute';
+    btn.classList.toggle('is-unmuted', !isMuted);
+  };
+
+  videoFrames.forEach((frame) => {
     const videoEl = frame.querySelector<HTMLVideoElement>('video');
     const bannerEl = frame.querySelector<HTMLElement>('.video-status-banner');
+    const muteBtn = frame.querySelector<HTMLButtonElement>('[data-video-mute]');
+    const burstEl = frame.querySelector<HTMLElement>('.video-heart-burst');
+    const postId = frame.dataset.videoPostId || '';
     const baseUrl = frame.dataset.videoUrl || '';
     const videoId = frame.dataset.videoId || '';
     const driveFileId = frame.dataset.videoDriveId || undefined;
     if (!videoEl || !bannerEl || !baseUrl) return;
+
+    updateMuteBtn(muteBtn, videoEl);
+
+    muteBtn?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willUnmute = videoEl.muted || videoEl.volume === 0;
+      if (willUnmute) {
+        document.querySelectorAll<HTMLVideoElement>('[data-video-frame] video').forEach((other) => {
+          if (other !== videoEl) {
+            other.muted = true;
+            const otherBtn = other.closest('[data-video-frame]')?.querySelector<HTMLButtonElement>('[data-video-mute]') ?? null;
+            updateMuteBtn(otherBtn, other);
+          }
+        });
+        videoEl.muted = false;
+        if (videoEl.volume === 0) videoEl.volume = 1;
+      } else {
+        videoEl.muted = true;
+      }
+      updateMuteBtn(muteBtn, videoEl);
+    });
+
+    videoEl.addEventListener('volumechange', () => {
+      updateMuteBtn(muteBtn, videoEl);
+    });
+
+    // Double-tap heart burst (likes post if not already liked)
+    let lastTapAt = 0;
+    const triggerDoubleTapHeart = () => {
+      if (burstEl) {
+        burstEl.classList.remove('is-burst');
+        void burstEl.offsetWidth;
+        burstEl.classList.add('is-burst');
+        window.setTimeout(() => burstEl.classList.remove('is-burst'), 760);
+      }
+      if (!postId) return;
+      const likeBtn = frame.closest('article')?.querySelector<HTMLButtonElement>(`[data-like-post="${postId}"]`);
+      if (likeBtn && !likeBtn.classList.contains('liked')) {
+        likeBtn.click();
+      }
+    };
+    videoEl.addEventListener('touchend', () => {
+      const now = Date.now();
+      if (now - lastTapAt > 0 && now - lastTapAt < 300) {
+        triggerDoubleTapHeart();
+        lastTapAt = 0;
+      } else {
+        lastTapAt = now;
+      }
+    });
+    videoEl.addEventListener('dblclick', () => {
+      triggerDoubleTapHeart();
+    });
 
     let stallTimer: number | null = null;
     let handlingError = false;
@@ -3806,8 +3887,15 @@ function bindPostCardActions(container: HTMLElement): void {
     };
 
     videoEl.addEventListener('play', () => {
+      manualPausedVideos.delete(videoEl);
       videoEl.dataset.videoEngaged = '1';
       void warmBackendHealth();
+    });
+    videoEl.addEventListener('pause', () => {
+      if (!videoAutoplayActive.has(videoEl) && !videoEl.ended) {
+        manualPausedVideos.add(videoEl);
+      }
+      videoAutoplayActive.delete(videoEl);
     });
     videoEl.addEventListener('seeking', () => {
       videoEl.dataset.videoEngaged = '1';
@@ -3874,6 +3962,37 @@ function bindPostCardActions(container: HTMLElement): void {
       })();
     });
   });
+
+  if (typeof IntersectionObserver !== 'undefined' && videoFrames.length > 0) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const mode = getVideoFeedPlaybackMode();
+        for (const entry of entries) {
+          const frame = entry.target as HTMLElement;
+          const videoEl = frame.querySelector<HTMLVideoElement>('video');
+          if (!videoEl) continue;
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+            if (videoEl.preload !== 'auto') videoEl.preload = 'auto';
+            if (mode === 'autoplay' && videoEl.paused && !videoEl.ended && !manualPausedVideos.has(videoEl)) {
+              videoEl.muted = true;
+              const muteBtn = frame.querySelector<HTMLButtonElement>('[data-video-mute]');
+              updateMuteBtn(muteBtn, videoEl);
+              void videoEl.play().catch(() => undefined);
+            }
+          } else if (!entry.isIntersecting || entry.intersectionRatio < 0.35) {
+            if (!videoEl.paused) {
+              videoAutoplayActive.add(videoEl);
+              videoEl.pause();
+            }
+            if (videoEl.preload === 'auto') videoEl.preload = 'metadata';
+          }
+        }
+      },
+      { threshold: [0.35, 0.6] }
+    );
+    videoFrames.forEach((f) => observer.observe(f));
+    (window as unknown as { __bitacornerVideoIo?: IntersectionObserver }).__bitacornerVideoIo = observer;
+  }
 }
 
 function getVisibleMeetups(): MeetupRecord[] {
@@ -4282,9 +4401,11 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
   }
   const counts = getTimelineCounts();
 
+  const feedMode = getVideoFeedPlaybackMode();
   contentEl.innerHTML = `
-    <h2 style="font-size:19px;margin:2px 0 14px;display:flex;align-items:center;justify-content:space-between;gap:8px">${escapeHtml(t('timelineTitle'))}
-      <span style="display:flex;align-items:center;gap:8px">
+    <h2 style="font-size:19px;margin:2px 0 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">${escapeHtml(t('timelineTitle'))}
+      <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn ${feedMode === 'autoplay' ? 'is-active' : ''}" id="timeline-autoplay-toggle" aria-pressed="${feedMode === 'autoplay' ? 'true' : 'false'}" title="Toggle video Auto-Play or Data Saver">${feedMode === 'autoplay' ? 'Auto-Play' : 'Data Saver'}</button>
         <button type="button" class="btn" id="timeline-host-meetup-btn" style="padding:6px 11px;font-size:12px">+ Meetup</button>
         <button class="icon-btn" id="timeline-refresh" aria-label="Refresh">
           <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
@@ -4415,6 +4536,7 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
       selectedVideo = probed;
       selectedPreviewUrl = URL.createObjectURL(probed.file);
       const durText = probed.durationSec > 0 ? ` · ${formatVideoDuration(probed.durationSec)}` : '';
+      const codecHint = getCodecCompatibilityHint(file.name, probed.mimeType || file.type);
       if (videoSelectedEl) {
         videoSelectedEl.style.display = 'block';
         videoSelectedEl.innerHTML = `
@@ -4425,6 +4547,7 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
             </div>
             <button type="button" class="more" id="post-video-remove-btn" style="color:#c93b3b;font-size:12px;flex:none">${escapeHtml(t('removeVideoBtn'))}</button>
           </div>
+          ${codecHint ? `<div class="video-codec-hint">${escapeHtml(codecHint)}</div>` : ''}
           <div class="video-post-frame" style="margin-top:6px">
             <video class="video-post-player" style="max-height:240px" controls muted playsinline preload="metadata"${isValidMediaImageUrl(probed.posterDataUrl) ? ` poster="${escapeHtml(probed.posterDataUrl)}"` : ''} src="${escapeHtml(selectedPreviewUrl)}"></video>
           </div>`;
@@ -4438,6 +4561,24 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
 
   document.getElementById('post-video-cancel-btn')?.addEventListener('click', () => {
     activeUploadController?.abort();
+  });
+
+  document.getElementById('timeline-autoplay-toggle')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    const nextMode = getVideoFeedPlaybackMode() === 'autoplay' ? 'saver' : 'autoplay';
+    setVideoFeedPlaybackMode(nextMode);
+    const isAuto = nextMode === 'autoplay';
+    btn.classList.toggle('is-active', isAuto);
+    btn.setAttribute('aria-pressed', isAuto ? 'true' : 'false');
+    btn.textContent = isAuto ? 'Auto-Play' : 'Data Saver';
+    if (!isAuto) {
+      contentEl.querySelectorAll<HTMLVideoElement>('[data-video-frame] video').forEach((v) => {
+        if (!v.paused) v.pause();
+      });
+      toast('Data Saver on — videos play when you tap');
+    } else {
+      toast('Auto-Play on — visible videos start muted');
+    }
   });
 
   document.getElementById('timeline-host-meetup-btn')?.addEventListener('click', () => {
@@ -4488,10 +4629,11 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
 
         const uploaded = await uploadVideoChunked(selectedVideo, {
           signal: activeUploadController.signal,
-          onProgress: ({ uploadedBytes, totalBytes, percent }) => {
+          onProgress: ({ uploadedBytes, totalBytes, percent, bytesPerSec, etaLabel }) => {
             if (videoProgressFillEl) videoProgressFillEl.style.width = `${percent}%`;
             if (videoProgressLabelEl) {
-              videoProgressLabelEl.textContent = `${t('uploadingVideo')} ${percent}% (${formatBytesHuman(uploadedBytes)} / ${formatBytesHuman(totalBytes)})`;
+              const speed = bytesPerSec ? formatUploadSpeed(bytesPerSec) : '';
+              videoProgressLabelEl.textContent = `${t('uploadingVideo')} ${percent}%${speed ? ` · ${speed}` : ''}${etaLabel ? ` · ${etaLabel}` : ''} (${formatBytesHuman(uploadedBytes)} / ${formatBytesHuman(totalBytes)})`;
             }
           },
         });
