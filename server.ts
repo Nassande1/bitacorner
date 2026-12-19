@@ -1808,7 +1808,11 @@ async function startServer() {
         },
       })
     );
-    app.get(/.*/, (_req, res) => {
+    app.get(/.*/, (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API endpoint not found' });
+        return;
+      }
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
