@@ -457,3 +457,93 @@ export async function backupConsentedUsersToAdminDrive(): Promise<{
     modifiedTime: data.modifiedTime || new Date().toISOString(),
   };
 }
+
+export interface WebhostBackupStatus {
+  configured: boolean;
+  host: string;
+  reachable: boolean;
+  writable: boolean;
+  fileCount?: number;
+  freeBytes?: number;
+  consentedUsersCount?: number;
+  error?: string;
+}
+
+export async function getWebhostBackupStatus(): Promise<WebhostBackupStatus> {
+  const token = await getRequiredIdToken();
+  const res = await fetch(apiUrl('/api/backup/webhost/status'), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<WebhostBackupStatus> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not check Spaceship Web Hosting backup status.');
+  }
+  return {
+    configured: Boolean(data.configured),
+    host: data.host || '',
+    reachable: Boolean(data.reachable),
+    writable: Boolean(data.writable),
+    ...(typeof data.fileCount === 'number' ? { fileCount: data.fileCount } : {}),
+    ...(typeof data.freeBytes === 'number' ? { freeBytes: data.freeBytes } : {}),
+    ...(typeof data.consentedUsersCount === 'number'
+      ? { consentedUsersCount: data.consentedUsersCount }
+      : {}),
+    ...(data.error ? { error: data.error } : {}),
+  };
+}
+
+export async function runWebhostBackup(): Promise<{
+  backedUpCount: number;
+  storedAt: string;
+}> {
+  const token = await getRequiredIdToken();
+  const res = await fetch(apiUrl('/api/backup/webhost/run'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    backedUpCount?: number;
+    storedAt?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Spaceship Web Hosting backup upload failed.');
+  }
+  return {
+    backedUpCount: Number(data.backedUpCount ?? 0),
+    storedAt: data.storedAt || new Date().toISOString(),
+  };
+}
+
+export async function downloadSpaceshipBackupPhp(): Promise<void> {
+  const token = await getRequiredIdToken();
+  const res = await fetch(apiUrl('/api/downloads/spaceship-backup-php'), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Could not download Spaceship PHP receiver script.');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'bitacorner-backup.php';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 1500);
+}
+

@@ -16,7 +16,10 @@ import {
   backupToGoogleDrive,
   connectGoogleDrive,
   disconnectGoogleDrive,
+  downloadSpaceshipBackupPhp,
   getGoogleDriveStatus,
+  getWebhostBackupStatus,
+  runWebhostBackup,
   saveDriveBackupPreferences,
   updateAdminBackupConsent,
   verifyAdminDriveDestination,
@@ -24,6 +27,12 @@ import {
   type DriveBackupOptions,
   type GoogleDriveStatus,
 } from './gdrive';
+
+const ADMIN_EMAILS = new Set(['muyimbwad3@gmail.com', 'muyimbwad3gmail.com@bitacorn.cfd']);
+function isAdminAccountEmail(email: string | null | undefined, emailVerified: boolean | undefined): boolean {
+  if (!emailVerified || !email) return false;
+  return ADMIN_EMAILS.has(email.trim().toLowerCase());
+}
 import {
   installMapsQuotaDefense,
   mountInteractiveMap,
@@ -8101,6 +8110,23 @@ async function renderGoogleDrivePanel(): Promise<void> {
               : 'disabled style="opacity:0.6;cursor:not-allowed"'
           }>Back Up Consented Users to Admin Drive</button>
         </div>
+      </div>
+      <div class="member" style="margin-top:14px;border:1px solid #dbe4df">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>Spaceship Web Hosting Backup Storage</b>
+          <span class="subnote" id="webhost-backup-badge">Ready to check</span>
+        </div>
+        <p class="subnote" style="margin-top:8px">
+          Stores encrypted-in-transit JSON backups and uploaded videos outside <code>public_html</code> on your Spaceship Web Hosting disk via a private PHP receiver. Requires <code>WEBHOST_BACKUP_URL</code> and <code>WEBHOST_BACKUP_TOKEN</code> on the backend.
+        </p>
+        <div id="webhost-backup-status-box" style="margin-top:10px;background:#f8f9f8;border-radius:10px;padding:10px;font-size:12px;color:#3f4b45">
+          Tap <b>Test Spaceship Storage</b> to verify your hosting connection and writable folder.
+        </div>
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" id="webhost-backup-test-btn">Test Spaceship Storage</button>
+          <button class="btn" id="webhost-backup-download-php-btn">Download PHP Receiver</button>
+          <button class="btn primary" id="webhost-backup-run-btn">Back Up to Spaceship</button>
+        </div>
       </div>`
     : '';
 
@@ -8396,6 +8422,73 @@ async function renderGoogleDrivePanel(): Promise<void> {
           await renderGoogleDrivePanel();
         } catch (err) {
           showDriveFeedback(err instanceof Error ? err.message : 'Admin Google Drive backup failed.');
+        }
+      },
+    });
+  });
+
+  const whStatusBox = document.getElementById('webhost-backup-status-box');
+  const whBadge = document.getElementById('webhost-backup-badge');
+
+  document.getElementById('webhost-backup-test-btn')?.addEventListener('click', async () => {
+    if (whStatusBox) whStatusBox.textContent = 'Checking Spaceship Web Hosting backup storage...';
+    try {
+      const status = await getWebhostBackupStatus();
+      if (!status.configured) {
+        if (whBadge) whBadge.textContent = 'Setup Needed';
+        if (whStatusBox) {
+          whStatusBox.innerHTML = 'Not configured yet. Upload <code>bitacorner-backup.php</code> to Spaceship Web Hosting and set <code>WEBHOST_BACKUP_URL</code> + <code>WEBHOST_BACKUP_TOKEN</code> on your backend.';
+        }
+        return;
+      }
+      if (status.reachable && status.writable) {
+        const freeMb =
+          typeof status.freeBytes === 'number'
+            ? `${Math.round(status.freeBytes / (1024 * 1024))} MB free`
+            : 'Writable';
+        if (whBadge) whBadge.textContent = 'Connected';
+        if (whStatusBox) {
+          whStatusBox.innerHTML = `Connected to <b>${escapeHtml(status.host)}</b> · ${escapeHtml(freeMb)} · ${status.fileCount ?? 0} file(s) · ${status.consentedUsersCount ?? 0} consented user(s) ready`;
+        }
+        toast('Spaceship backup storage is connected');
+      } else {
+        if (whBadge) whBadge.textContent = 'Needs Attention';
+        if (whStatusBox) {
+          whStatusBox.textContent = status.error || `Could not write to ${status.host || 'Spaceship backup endpoint'}.`;
+        }
+      }
+    } catch (err) {
+      if (whBadge) whBadge.textContent = 'Error';
+      if (whStatusBox) {
+        whStatusBox.textContent = err instanceof Error ? err.message : 'Could not check Spaceship backup storage.';
+      }
+    }
+  });
+
+  document.getElementById('webhost-backup-download-php-btn')?.addEventListener('click', async () => {
+    try {
+      await downloadSpaceshipBackupPhp();
+      toast('Downloaded bitacorner-backup.php');
+    } catch (err) {
+      showDriveFeedback(err instanceof Error ? err.message : 'Could not download PHP receiver script.');
+    }
+  });
+
+  document.getElementById('webhost-backup-run-btn')?.addEventListener('click', () => {
+    openGDriveConfirmModal({
+      title: 'Back Up to Spaceship Web Hosting',
+      body: 'Upload profile, settings, and posts for explicitly consented users to your private Spaceship Web Hosting backup folder? Private and group messages are excluded.',
+      confirmLabel: 'Run Backup',
+      onConfirm: async () => {
+        try {
+          const result = await runWebhostBackup();
+          toast(`Spaceship backup saved (${result.backedUpCount} consented user(s))`);
+          if (whBadge) whBadge.textContent = 'Backed Up';
+          if (whStatusBox) {
+            whStatusBox.textContent = `Last backup saved ${result.backedUpCount} consented user(s) at ${formatBackupTimestamp(result.storedAt)}`;
+          }
+        } catch (err) {
+          showDriveFeedback(err instanceof Error ? err.message : 'Spaceship Web Hosting backup failed.');
         }
       },
     });
@@ -8947,7 +9040,7 @@ function renderNotificationAlertsOnly(): void {
   const container = document.getElementById('notif-alerts-list');
   if (!container || !currentUser) return;
   const filteredNotifs = visibleNotifications();
-  const isAdminUser = currentUser.email === 'muyimbwad3@gmail.com' && currentUser.emailVerified;
+  const isAdminUser = isAdminAccountEmail(currentUser.email, currentUser.emailVerified);
   const hasUnread = filteredNotifs.some((n) => !n.read);
 
   let html = '';
@@ -9088,7 +9181,7 @@ async function showNotifications(): Promise<void> {
   }
 
   announcementsList = await fetchAnnouncements();
-  const isAdminUser = currentUser.email === 'muyimbwad3@gmail.com' && currentUser.emailVerified;
+  const isAdminUser = isAdminAccountEmail(currentUser.email, currentUser.emailVerified);
 
   let headerHtml = `
     <div class="subpage-header">

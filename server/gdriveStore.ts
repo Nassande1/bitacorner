@@ -151,11 +151,21 @@ const FORBIDDEN_TOP_LEVEL_KEYS = new Set([
   'secret',
 ]);
 
+const DEFAULT_ADMIN_EMAILS = ['muyimbwad3@gmail.com', 'muyimbwad3gmail.com@bitacorn.cfd'];
+
+export function getConfiguredAdminEmails(): string[] {
+  const raw = (process.env['ADMIN_NOTIFICATION_EMAIL'] || '').trim();
+  const parsed = raw
+    ? raw
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e.includes('@'))
+    : [];
+  return Array.from(new Set([...parsed, ...DEFAULT_ADMIN_EMAILS]));
+}
+
 export function getConfiguredAdminEmail(): string {
-  const configured = (process.env['ADMIN_NOTIFICATION_EMAIL'] || 'muyimbwad3@gmail.com')
-    .trim()
-    .toLowerCase();
-  return configured || 'muyimbwad3@gmail.com';
+  return getConfiguredAdminEmails()[0] || 'muyimbwad3@gmail.com';
 }
 
 export function isServerVerifiedAdmin(
@@ -163,7 +173,7 @@ export function isServerVerifiedAdmin(
   emailVerified: boolean | undefined
 ): boolean {
   if (emailVerified !== true || typeof email !== 'string') return false;
-  return email.trim().toLowerCase() === getConfiguredAdminEmail();
+  return getConfiguredAdminEmails().includes(email.trim().toLowerCase());
 }
 
 export function getGoogleDriveCredentials(): {

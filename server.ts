@@ -55,6 +55,12 @@ import {
   upsertJsonBackupInGoogleDrive,
 } from './server/gdriveApi.ts';
 import {
+  checkWebhostBackupHealth,
+  getWebhostBackupConfig,
+  uploadJsonBackupToWebhost,
+  uploadVideoFileToWebhost,
+} from './server/webhostBackup.ts';
+import {
   VIDEO_CHUNK_SIZE,
   VIDEO_MAX_BYTES,
   VIDEO_MAX_DURATION_SEC,
@@ -1061,6 +1067,138 @@ app.post(
   }
 );
 
+app.get(
+  '/api/backup/webhost/status',
+  requireFirebaseUser,
+  requireAdminUser,
+  async (_req: AuthenticatedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const cfg = getWebhostBackupConfig();
+    if (!cfg.configured) {
+      res.json({
+        configured: false,
+        host: cfg.host,
+        reachable: false,
+        writable: false,
+        consentedUsersCount: listConsentedAdminSnapshots().length,
+      });
+      return;
+    }
+    const health = await checkWebhostBackupHealth(cfg);
+    res.json({
+      ...health,
+      consentedUsersCount: listConsentedAdminSnapshots().length,
+    });
+  }
+);
+
+app.post(
+  '/api/backup/webhost/run',
+  requireFirebaseUser,
+  requireAdminUser,
+  async (req: AuthenticatedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!hasAllowedBearerMutationOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const cfg = getWebhostBackupConfig();
+    if (!cfg.configured) {
+      res.status(400).json({
+        error: 'Spaceship backup storage is not configured yet (set WEBHOST_BACKUP_URL and WEBHOST_BACKUP_TOKEN on the server).',
+      });
+      return;
+    }
+
+    const consentedSnapshots = listConsentedAdminSnapshots();
+    if (consentedSnapshots.length === 0) {
+      res.status(400).json({
+        error: 'No users have given active consent for administrator backup.',
+      });
+      return;
+    }
+
+    try {
+      const uploadedSummaries: Array<{
+        uid: string;
+        username: string;
+        consentedAt: string;
+        postsCount: number;
+        fileName: string;
+        bytes: number;
+      }> = [];
+
+      for (const entry of consentedSnapshots) {
+        const fileName = `bitacorner-consented-user-${entry.uid.slice(0, 16)}.json`;
+        const uploaded = await uploadJsonBackupToWebhost({
+          config: cfg,
+          fileName,
+          kind: 'backup_json',
+          payload: {
+            schemaVersion: 1,
+            destination: 'spaceship_webhost',
+            consentedAt: entry.consentedAt,
+            excludesMessages: true,
+            userRecord: entry.snapshot,
+          },
+        });
+        uploadedSummaries.push({
+          uid: entry.uid,
+          username: entry.snapshot.profile.username,
+          consentedAt: entry.consentedAt,
+          postsCount: entry.snapshot.posts.length,
+          fileName: uploaded.fileName,
+          bytes: uploaded.bytes,
+        });
+      }
+
+      const manifestUpload = await uploadJsonBackupToWebhost({
+        config: cfg,
+        fileName: 'bitacorner-admin-consent-manifest.json',
+        kind: 'manifest',
+        payload: {
+          schemaVersion: 1,
+          destination: 'spaceship_webhost',
+          exportedAt: new Date().toISOString(),
+          adminEmail: req.firebaseEmail || getConfiguredAdminEmail(),
+          excludesMessages: true,
+          consentedUsersCount: uploadedSummaries.length,
+          users: uploadedSummaries,
+        },
+      });
+
+      touchAdminLastBackup();
+      res.json({
+        ok: true,
+        backedUpCount: uploadedSummaries.length,
+        manifestFile: manifestUpload.fileName,
+        storedAt: manifestUpload.storedAt || new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Spaceship Web Hosting backup upload failed.',
+      });
+    }
+  }
+);
+
+app.get(
+  '/api/downloads/spaceship-backup-php',
+  requireFirebaseUser,
+  requireAdminUser,
+  (_req: AuthenticatedRequest, res) => {
+    const phpPath = path.resolve('server/spaceship-backup/bitacorner-backup.php');
+    if (!fs.existsSync(phpPath)) {
+      res.status(404).json({ error: 'Spaceship backup PHP script not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', 'attachment; filename="bitacorner-backup.php"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(phpPath);
+  }
+);
+
 // 7. TikTok-max Video Upload (up to 4 GB & 60 minutes) with chunked upload + HTTP Range streaming
 app.post('/api/videos/init', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
   if (!hasAllowedBearerMutationOrigin(req)) {
@@ -1284,6 +1422,20 @@ app.post('/api/videos/complete/:uploadId', requireFirebaseUser, async (req: Auth
       } catch (driveErr) {
         console.warn('[videoArchive] Non-fatal Google Drive mirror failed:', driveErr);
       }
+    }
+
+    const webhostCfg = getWebhostBackupConfig();
+    if (webhostCfg.configured) {
+      const videoFilePath = dataPathForVideo(meta.videoId);
+      void uploadVideoFileToWebhost({
+        config: webhostCfg,
+        fileName: `${meta.videoId}.mp4`,
+        mimeType: meta.mimeType || 'video/mp4',
+        filePath: videoFilePath,
+        totalBytes: meta.totalBytes,
+      }).catch((whErr) => {
+        console.warn('[videoArchive] Non-fatal Spaceship Web Hosting mirror failed:', whErr);
+      });
     }
 
     res.json({
