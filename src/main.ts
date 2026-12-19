@@ -209,6 +209,33 @@ import {
   classifyVideoError,
   shouldPreserveVideoPlayback,
 } from './videoPlayerUtils';
+import {
+  CHAT_REACTION_EMOJIS,
+  CHAT_TONES,
+  CHAT_WALLPAPERS,
+  DEFAULT_AUTO_REPLY_MESSAGE,
+  formatChatExportText,
+  formatForwardedMessageText,
+  formatQuotedMessageText,
+  formatScheduleCountdown,
+  getChatToneSpec,
+  getDueScheduledMessages,
+  getPendingScheduledMessages,
+  getVoiceEffectSpec,
+  hashVaultPin,
+  isValidVaultPin,
+  parseForwardedMessageText,
+  parseQuotedMessageText,
+  shouldTriggerAutoReply,
+  verifyVaultPin,
+  VOICE_EFFECTS,
+  type AutoReplyRule,
+  type ChatToneId,
+  type ChatWallpaperId,
+  type QuotedMessageRef,
+  type ScheduledChatMessage,
+  type VoiceEffectId,
+} from './privateInboxActions';
 
 const CATEGORIES = [
   'Following Activity',
@@ -342,13 +369,19 @@ let activeAccountSubtab: AccountSubtab = initialRoute.accountSubtab;
 let activeWalletSubtab: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw' = 'Transactions';
 let activeRequestSubtab: 'All' | 'Incoming' | 'Outgoing' = 'All';
 let activeFeedFilter: 'all' | 'public' | 'followers' | 'mine' | 'meetups' = 'all';
-let activeChatInboxFilter: 'all' | 'direct' | 'groups' | 'unread' = 'all';
+let activeChatInboxFilter: 'all' | 'direct' | 'groups' | 'unread' | 'archived' | 'locked' = 'all';
 let activeChat: ChatRecord | null = null;
 let chatMessagesUnsub: Unsubscribe | null = null;
 let refreshActiveChatTick: (() => void) | null = null;
 let activeVoiceRecorderCleanup: (() => void) | null = null;
 let typingPublishCleanup: (() => void) | null = null;
 let lastTypingHeartbeat: { chatId: string; state: TypingActivityState; atMs: number } | null = null;
+let vaultUnlockedInSession = false;
+let scheduledFlushInProgress = false;
+const autoRepliedMessageIds = new Set<string>();
+const lastAutoReplyAtMsByChat: Record<string, number> = {};
+const seenIncomingAlertMsgIds = new Set<string>();
+let inboxSessionBootMs = Date.now();
 let notificationsUnsub: Unsubscribe | null = null;
 let publicProfilesUnsub: Unsubscribe | null = null;
 let avatarsUnsub: Unsubscribe | null = null;
@@ -937,6 +970,7 @@ function syncMyChatReceipt(
   wantRead: boolean
 ): void {
   if (!currentUser || !loadedReceiptsChats.has(chatId)) return;
+  if (wantRead && isGhostModeEnabled(currentUser.uid)) return;
   const uid = currentUser.uid;
   const incomingSettled = msgs.filter(
     (m) => m.senderUid !== uid && !m.id.startsWith('pending-') && !m.pending
@@ -999,8 +1033,11 @@ function getChatCounts(chat: ChatRecord): {
   const unreadFromNotifs = notificationsList.filter(
     (n) => !n.read && doesNotifMatchChat(n, chat)
   ).length;
+  const manualUnread = getChatPrefSet('unread', currentUser?.uid).has(chat.id);
   const unreadCount =
-    activeChat?.id === chat.id ? 0 : Math.max(unreadFromMsgs, unreadFromNotifs);
+    activeChat?.id === chat.id
+      ? 0
+      : Math.max(unreadFromMsgs, unreadFromNotifs, manualUnread ? 1 : 0);
   return {
     unreadCount,
     incomingTotal: incomingMsgs.length,
@@ -1033,6 +1070,11 @@ function markChatAsRead(chat: ChatRecord): void {
       void markNotificationRead(n.id);
     });
     if (activeTab !== '') renderTopbar();
+  }
+  const unreadSet = getChatPrefSet('unread', currentUser.uid);
+  if (unreadSet.has(chat.id)) {
+    unreadSet.delete(chat.id);
+    saveChatPrefSet('unread', currentUser.uid, unreadSet);
   }
   syncTabBadges();
 }
@@ -1087,7 +1129,13 @@ function syncChatSummaryListeners(): void {
   chatsList.forEach((c) => {
     if (!chatSummaryUnsubs.has(c.id)) {
       const unsub = subscribeChatPreviewMessages(c.id, (msgs) => {
+        const hadPrev = chatMessagesMap.has(c.id);
         chatMessagesMap.set(c.id, msgs);
+        if (hadPrev) {
+          handleIncomingChatMessageEffects(c, msgs);
+        } else {
+          msgs.forEach((m) => seenIncomingAlertMsgIds.add(m.id));
+        }
         if (activeChat?.id === c.id && document.visibilityState === 'visible') {
           markChatAsRead(c);
         } else {
@@ -1496,6 +1544,18 @@ function syncTabHighlight(tab: TabName): void {
   document.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   });
+}
+
+function syncActiveTabChrome(tab: TabName): void {
+  syncTabHighlight(tab);
+  const hideSearch = tab === 'Wallet' || tab === 'Requests' || tab === 'Account' || tab === '';
+  searchWrapEl.style.display = hideSearch ? 'none' : '';
+  searchInputEl.placeholder =
+    tab === 'Search'
+      ? t('searchPeople')
+      : tab === 'Chat'
+      ? t('searchChats')
+      : `Search ${tab.toLowerCase()}`;
 }
 
 function showBrowserSignInRecoveryModal(reason: string): void {
@@ -4558,7 +4618,9 @@ const CHAT_STICKER_LIST: Array<{ code: string; emoji: string; label: string }> =
 
 const CHAT_QUICK_EMOJIS = ['👍', '❤️', '😂', '🔥', '🙏', '🎉', '👏', '🤝', '💡', '✨', '💯', '😍'];
 
-function getChatPrefSet(kind: 'pinned' | 'muted', uid: string | undefined): Set<string> {
+type ChatPrefFlagKind = 'pinned' | 'muted' | 'archived' | 'locked' | 'unread';
+
+function getChatPrefSet(kind: ChatPrefFlagKind, uid: string | undefined): Set<string> {
   if (!uid) return new Set();
   try {
     const raw = localStorage.getItem(`bitacorner_chat_${kind}_${uid}`);
@@ -4570,7 +4632,16 @@ function getChatPrefSet(kind: 'pinned' | 'muted', uid: string | undefined): Set<
   }
 }
 
-function toggleChatPrefFlag(kind: 'pinned' | 'muted', uid: string | undefined, chatId: string): boolean {
+function saveChatPrefSet(kind: ChatPrefFlagKind, uid: string | undefined, set: Set<string>): void {
+  if (!uid) return;
+  try {
+    localStorage.setItem(`bitacorner_chat_${kind}_${uid}`, JSON.stringify(Array.from(set)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function toggleChatPrefFlag(kind: ChatPrefFlagKind, uid: string | undefined, chatId: string): boolean {
   if (!uid) return false;
   const set = getChatPrefSet(kind, uid);
   let nextState = false;
@@ -4581,12 +4652,349 @@ function toggleChatPrefFlag(kind: 'pinned' | 'muted', uid: string | undefined, c
     set.add(chatId);
     nextState = true;
   }
+  saveChatPrefSet(kind, uid, set);
+  return nextState;
+}
+
+function isGhostModeEnabled(uid: string | undefined): boolean {
+  if (!uid) return false;
   try {
-    localStorage.setItem(`bitacorner_chat_${kind}_${uid}`, JSON.stringify(Array.from(set)));
+    return localStorage.getItem(`bitacorner_chat_ghost_${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setGhostModeEnabled(uid: string | undefined, enabled: boolean): void {
+  if (!uid) return;
+  try {
+    localStorage.setItem(`bitacorner_chat_ghost_${uid}`, enabled ? '1' : '0');
   } catch {
     // Ignore storage quota errors
   }
-  return nextState;
+}
+
+interface ChatVaultPinConfig {
+  salt: string;
+  hash: string;
+}
+
+function getChatVaultPinConfig(uid: string | undefined): ChatVaultPinConfig | null {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(`bitacorner_chat_vault_${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ChatVaultPinConfig>;
+    if (typeof parsed.salt === 'string' && typeof parsed.hash === 'string' && parsed.salt && parsed.hash) {
+      return { salt: parsed.salt, hash: parsed.hash };
+    }
+  } catch {
+    // Ignore malformed vault config
+  }
+  return null;
+}
+
+function setChatVaultPinConfig(uid: string | undefined, pin: string): void {
+  if (!uid || !isValidVaultPin(pin)) return;
+  const salt = `${uid.slice(0, 8)}-${Date.now().toString(36)}`;
+  const hash = hashVaultPin(pin, salt);
+  try {
+    localStorage.setItem(`bitacorner_chat_vault_${uid}`, JSON.stringify({ salt, hash }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getStoredRecord<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function setStoredRecord<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getChatWallpaper(uid: string | undefined, chatId: string): ChatWallpaperId {
+  if (!uid) return 'default';
+  const map = getStoredRecord<Record<string, ChatWallpaperId>>(`bc_chat_wp_${uid}`, {});
+  const val = map[chatId];
+  return CHAT_WALLPAPERS.some((w) => w.id === val) ? val : 'default';
+}
+
+function setChatWallpaper(uid: string | undefined, chatId: string, wp: ChatWallpaperId): void {
+  if (!uid) return;
+  const map = getStoredRecord<Record<string, ChatWallpaperId>>(`bc_chat_wp_${uid}`, {});
+  map[chatId] = wp;
+  setStoredRecord(`bc_chat_wp_${uid}`, map);
+}
+
+function getChatTone(uid: string | undefined, chatId: string): ChatToneId {
+  if (!uid) return 'default';
+  const map = getStoredRecord<Record<string, ChatToneId>>(`bc_chat_tone_${uid}`, {});
+  const val = map[chatId];
+  return CHAT_TONES.some((t) => t.id === val) ? val : 'default';
+}
+
+function setChatTone(uid: string | undefined, chatId: string, tone: ChatToneId): void {
+  if (!uid) return;
+  const map = getStoredRecord<Record<string, ChatToneId>>(`bc_chat_tone_${uid}`, {});
+  map[chatId] = tone;
+  setStoredRecord(`bc_chat_tone_${uid}`, map);
+}
+
+function playChatAlertTone(toneId: ChatToneId): void {
+  const spec = getChatToneSpec(toneId);
+  if (spec.id === 'silent') return;
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function' && spec.vibratePattern.length) {
+      navigator.vibrate(spec.vibratePattern);
+    }
+  } catch {
+    // Ignore vibration unsupported errors
+  }
+  try {
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx || !spec.frequencies.length) return;
+    const ctx = new AudioCtx();
+    const startAt = ctx.currentTime;
+    spec.frequencies.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, startAt + idx * 0.11);
+      gain.gain.setValueAtTime(0.001, startAt + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.08, startAt + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, startAt + idx * 0.11 + 0.12);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(startAt + idx * 0.11);
+      osc.stop(startAt + idx * 0.11 + 0.13);
+    });
+    window.setTimeout(() => void ctx.close().catch(() => {}), 800);
+  } catch {
+    // Ignore AudioContext restrictions prior to gesture
+  }
+}
+
+function getMsgFlagSet(kind: 'starred' | 'hidden', uid: string | undefined, chatId: string): Set<string> {
+  if (!uid) return new Set();
+  const arr = getStoredRecord<string[]>(`bc_msg_${kind}_${uid}_${chatId}`, []);
+  return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set();
+}
+
+function setMsgFlagSet(kind: 'starred' | 'hidden', uid: string | undefined, chatId: string, set: Set<string>): void {
+  if (!uid) return;
+  setStoredRecord(`bc_msg_${kind}_${uid}_${chatId}`, Array.from(set));
+}
+
+function getMsgReactionsMap(uid: string | undefined, chatId: string): Record<string, string[]> {
+  if (!uid) return {};
+  return getStoredRecord<Record<string, string[]>>(`bc_msg_react_${uid}_${chatId}`, {});
+}
+
+function toggleMsgReaction(uid: string | undefined, chatId: string, msgId: string, emoji: string): string[] {
+  if (!uid) return [];
+  const map = getMsgReactionsMap(uid, chatId);
+  const current = Array.isArray(map[msgId]) ? [...map[msgId]] : [];
+  const idx = current.indexOf(emoji);
+  if (idx >= 0) {
+    current.splice(idx, 1);
+  } else {
+    current.push(emoji);
+  }
+  if (current.length) {
+    map[msgId] = current;
+  } else {
+    delete map[msgId];
+  }
+  setStoredRecord(`bc_msg_react_${uid}_${chatId}`, map);
+  return current;
+}
+
+function getVoiceFxMap(uid: string | undefined, chatId: string): Record<string, VoiceEffectId> {
+  if (!uid) return {};
+  return getStoredRecord<Record<string, VoiceEffectId>>(`bc_msg_vfx_${uid}_${chatId}`, {});
+}
+
+function setVoiceFx(uid: string | undefined, chatId: string, msgId: string, fx: VoiceEffectId): void {
+  if (!uid) return;
+  const map = getVoiceFxMap(uid, chatId);
+  map[msgId] = fx;
+  setStoredRecord(`bc_msg_vfx_${uid}_${chatId}`, map);
+}
+
+function getScheduledMessagesQueue(uid: string | undefined): ScheduledChatMessage[] {
+  if (!uid) return [];
+  const list = getStoredRecord<ScheduledChatMessage[]>(`bc_chat_sched_${uid}`, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveScheduledMessagesQueue(uid: string | undefined, list: ScheduledChatMessage[]): void {
+  if (!uid) return;
+  setStoredRecord(`bc_chat_sched_${uid}`, list);
+}
+
+function getAutoReplyRule(uid: string | undefined): AutoReplyRule {
+  if (!uid) {
+    return { enabled: false, message: DEFAULT_AUTO_REPLY_MESSAGE, scope: 'direct', enabledAtMs: 0 };
+  }
+  const saved = getStoredRecord<Partial<AutoReplyRule>>(`bc_chat_autoreply_${uid}`, {});
+  return {
+    enabled: Boolean(saved.enabled),
+    message: typeof saved.message === 'string' && saved.message.trim() ? saved.message : DEFAULT_AUTO_REPLY_MESSAGE,
+    scope: saved.scope === 'all' ? 'all' : 'direct',
+    enabledAtMs: typeof saved.enabledAtMs === 'number' ? saved.enabledAtMs : 0,
+  };
+}
+
+function saveAutoReplyRule(uid: string | undefined, rule: AutoReplyRule): void {
+  if (!uid) return;
+  setStoredRecord(`bc_chat_autoreply_${uid}`, rule);
+}
+
+function exportChatHistoryFile(chat: ChatRecord, messages: ChatMessageRecord[]): void {
+  const title = getChatDisplayTitle(chat);
+  const content = formatChatExportText(
+    title,
+    messages.map((m) => ({
+      senderUsername: m.senderUsername,
+      text: m.text,
+      createdLabel: `${formatMessageDayLabel(m.createdAt)} ${formatTime(m.createdAt)}`,
+      hasImage: isValidMediaImageUrl(m.imageDataUrl),
+      hasAudio: isValidMediaAudioUrl(m.audioDataUrl),
+      audioDurationSec: m.audioDurationSec,
+    }))
+  );
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chat';
+  a.href = url;
+  a.download = `bitacorner-${safeName}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`Exported ${messages.length} messages`);
+}
+
+function applyAudioEffectToElement(audioEl: HTMLAudioElement, fxId: VoiceEffectId): void {
+  const spec = getVoiceEffectSpec(fxId);
+  audioEl.playbackRate = spec.playbackRate;
+  (audioEl as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean; mozPreservesPitch?: boolean }).preservesPitch = spec.preservesPitch;
+  (audioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = spec.preservesPitch;
+  (audioEl as HTMLAudioElement & { mozPreservesPitch?: boolean }).mozPreservesPitch = spec.preservesPitch;
+}
+
+function attachLongPressHandler(el: HTMLElement, onLongPress: () => void): void {
+  let pressTimer: number | null = null;
+  let moved = false;
+  const clear = () => {
+    if (pressTimer !== null) {
+      window.clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  };
+  el.addEventListener('touchstart', () => {
+    moved = false;
+    clear();
+    pressTimer = window.setTimeout(() => {
+      if (!moved) {
+        onLongPress();
+      }
+    }, 550);
+  }, { passive: true });
+  el.addEventListener('touchmove', () => {
+    moved = true;
+    clear();
+  }, { passive: true });
+  el.addEventListener('touchend', clear, { passive: true });
+  el.addEventListener('touchcancel', clear, { passive: true });
+}
+
+function handleIncomingChatMessageEffects(chat: ChatRecord, msgs: ChatMessageRecord[]): void {
+  if (!currentUser || !publicProfile) return;
+  const latest = msgs.reduce<ChatMessageRecord | null>((acc, m) => {
+    if (!acc) return m;
+    return getTimestampMs(m.createdAt) >= getTimestampMs(acc.createdAt) ? m : acc;
+  }, null);
+  if (!latest || latest.id.startsWith('pending-') || latest.pending) return;
+  if (latest.senderUid === currentUser.uid) return;
+  const isNew = !seenIncomingAlertMsgIds.has(latest.id);
+  seenIncomingAlertMsgIds.add(latest.id);
+  const latestMs = getTimestampMs(latest.createdAt);
+  if (isNew && latestMs >= inboxSessionBootMs - 2000) {
+    const muted = getChatPrefSet('muted', currentUser.uid).has(chat.id);
+    if (!muted && !isGhostModeEnabled(currentUser.uid) && activeChat?.id !== chat.id) {
+      playChatAlertTone(getChatTone(currentUser.uid, chat.id));
+    }
+  }
+  const rule = getAutoReplyRule(currentUser.uid);
+  if (
+    shouldTriggerAutoReply(rule, {
+      chatId: chat.id,
+      isGroup: chat.isGroup,
+      latestIncomingId: latest.id,
+      latestIncomingMs: latestMs,
+      repliedMessageIds: autoRepliedMessageIds,
+      lastAutoReplyAtMsByChat,
+      nowMs: Date.now(),
+      isSelf: latest.senderUid === currentUser.uid,
+    })
+  ) {
+    autoRepliedMessageIds.add(latest.id);
+    lastAutoReplyAtMsByChat[chat.id] = Date.now();
+    void sendChatMessage(chat, publicProfile, rule.message.trim()).then(() => {
+      toast(`Auto-reply sent to ${getChatDisplayTitle(chat)}`);
+    }).catch(() => {});
+  }
+}
+
+async function processDueScheduledMessages(): Promise<void> {
+  if (!currentUser || !publicProfile || scheduledFlushInProgress) return;
+  const queue = getScheduledMessagesQueue(currentUser.uid);
+  if (!queue.length) return;
+  const nowMs = Date.now();
+  const due = getDueScheduledMessages(queue, nowMs);
+  if (!due.length) return;
+  scheduledFlushInProgress = true;
+  try {
+    const remaining = queue.filter((item) => !due.some((d) => d.id === item.id));
+    saveScheduledMessagesQueue(currentUser.uid, remaining);
+    let sentCount = 0;
+    for (const item of due) {
+      const targetChat = chatsList.find((c) => c.id === item.chatId);
+      if (!targetChat) continue;
+      try {
+        await sendChatMessage(targetChat, publicProfile, item.text);
+        targetChat.lastMessage = item.text.slice(0, REQUEST_MESSAGE_MAX);
+        sentCount += 1;
+      } catch {
+        // Restore failed item so user can retry from queue
+        const latestQueue = getScheduledMessagesQueue(currentUser.uid);
+        saveScheduledMessagesQueue(currentUser.uid, [...latestQueue, { ...item, sendAtMs: nowMs + 60_000 }]);
+      }
+    }
+    if (sentCount > 0) {
+      toast(sentCount === 1 ? 'Scheduled message sent' : `${sentCount} scheduled messages sent`);
+      lastInboxRenderSignature = '';
+      if (activeTab === 'Chat' && !activeChat) {
+        void renderMessages(searchInputEl.value, true);
+      }
+    }
+  } finally {
+    scheduledFlushInProgress = false;
+  }
 }
 
 const TYPING_STALE_MS = 8500;
@@ -4663,6 +5071,7 @@ function renderTypingIndicatorHtml(label: string): string {
 
 function pushTypingHeartbeat(chatId: string, state: TypingActivityState): void {
   if (!currentUser) return;
+  if (state !== 'idle' && isGhostModeEnabled(currentUser.uid)) return;
   const now = Date.now();
   if (
     lastTypingHeartbeat &&
@@ -4698,7 +5107,9 @@ function renderChatMessageContentHtml(
   text: string,
   imageDataUrl?: string,
   audioDataUrl?: string,
-  audioDurationSec?: number
+  audioDurationSec?: number,
+  msgId?: string,
+  activeVoiceFx: VoiceEffectId = 'normal'
 ): string {
   const parts: string[] = [];
   if (isValidMediaImageUrl(imageDataUrl)) {
@@ -4711,17 +5122,38 @@ function renderChatMessageContentHtml(
       typeof audioDurationSec === 'number' && audioDurationSec > 0
         ? formatVideoDuration(audioDurationSec)
         : 'Voice';
+    const fxButtons = msgId
+      ? VOICE_EFFECTS.map(
+          (fx) =>
+            `<button type="button" class="chat-voice-fx-btn ${activeVoiceFx === fx.id ? 'active' : ''}" data-voice-fx-msg="${escapeHtml(msgId)}" data-voice-fx-id="${fx.id}">${escapeHtml(fx.label)}</button>`
+        ).join('')
+      : '';
     parts.push(`
       <div class="chat-voice-card">
         <div class="chat-voice-head">
-          <span>🎙️ Voice Note</span>
+          <span>Voice Note</span>
           <span>${escapeHtml(durLabel)}</span>
         </div>
-        <audio controls preload="metadata" src="${escapeHtml(audioDataUrl!)}"></audio>
+        <audio controls preload="metadata" data-voice-audio-id="${escapeHtml(msgId || '')}" data-voice-active-fx="${activeVoiceFx}" src="${escapeHtml(audioDataUrl!)}"></audio>
+        <div class="chat-voice-controls">
+          <div class="chat-voice-effects">${fxButtons}</div>
+          <a class="chat-voice-dl" href="${escapeHtml(audioDataUrl!)}" download="bitacorner-voice-${escapeHtml(msgId || 'note')}.webm">Save</a>
+        </div>
       </div>`);
   }
-  const cleanText = (text || '').trim();
-  if (cleanText) {
+  const rawText = (text || '').trim();
+  if (rawText) {
+    const quoteParsed = parseQuotedMessageText(rawText);
+    const fwdParsed = parseForwardedMessageText(quoteParsed.body);
+    if (quoteParsed.quote) {
+      parts.push(
+        `<div class="chat-quote-card"><span class="chat-quote-sender">@${escapeHtml(quoteParsed.quote.sender)}</span><span class="chat-quote-snippet">${escapeHtml(quoteParsed.quote.snippet)}</span></div>`
+      );
+    }
+    if (fwdParsed.forwardedFrom) {
+      parts.push(`<div class="chat-forwarded-label">Forwarded from ${escapeHtml(fwdParsed.forwardedFrom)}</div>`);
+    }
+    const cleanText = fwdParsed.body;
     const meetMatch = cleanText.match(/^Google Meet link:\s*(https:\/\/meet\.google\.com\/[^\s]+)$/i);
     const placeMatch = cleanText.match(/^Meetup location:\s*(.+)$/);
     const driveMatch = cleanText.match(/^Drive file:\s*(.+?)\s*\|\s*(https:\/\/(?:drive|docs)\.google\.com\/[^\s]+)$/i);
@@ -4755,7 +5187,7 @@ function renderChatMessageContentHtml(
           <div class="chat-card-sub">${escapeHtml(driveMatch[1])}</div>
           <a class="chat-card-btn" href="${escapeHtml(driveMatch[2])}" target="_blank" rel="noopener noreferrer">Open File</a>
         </div>`);
-    } else {
+    } else if (cleanText) {
       parts.push(`<div>${escapeHtml(cleanText)}</div>`);
     }
   }
@@ -4879,8 +5311,10 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     const peerProfile = getChatPeerProfile(chat);
     const isPinnedNow = getChatPrefSet('pinned', currentUser.uid).has(chat.id);
     const isMutedNow = getChatPrefSet('muted', currentUser.uid).has(chat.id);
+    const activeWp = getChatWallpaper(currentUser.uid, chat.id);
     const initialDraft = getChatDraft(currentUser.uid, chat.id);
     const initialTyping = getChatTypingStatus(chat, currentUser.uid);
+    let activeReplyRef: QuotedMessageRef | null = null;
 
     contentEl.innerHTML = `
       <div class="chat-thread-shell">
@@ -4904,22 +5338,29 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
           </div>
           <div class="chat-thread-actions">
             <button type="button" class="btn btn-compact" id="chat-search-toggle-btn" title="Search conversation">Search</button>
-            <button type="button" class="btn btn-compact" id="chat-pin-toggle-btn">${isPinnedNow ? 'Unpin' : 'Pin'}</button>
-            <button type="button" class="btn btn-compact" id="chat-mute-toggle-btn">${isMutedNow ? 'Unmute' : 'Mute'}</button>
             <button type="button" class="btn btn-compact" id="chat-create-meet-btn">+ Meet</button>
             <button type="button" class="btn btn-compact" id="chat-share-place-btn">+ Place</button>
             <button type="button" class="btn btn-compact" id="chat-share-drive-btn">+ Drive</button>
+            <button type="button" class="btn btn-compact" id="chat-thread-more-btn" aria-label="Chat actions">⋯</button>
           </div>
         </div>
+        ${isGhostModeEnabled(currentUser.uid) ? `<div class="inbox-ghost-banner"><span>Ghost Mode is ON · Read receipts and typing status hidden</span><button type="button" id="chat-thread-ghost-off">Turn off</button></div>` : ''}
         <div id="chat-thread-search-bar" class="chat-thread-search-bar" style="display:none">
           <input id="chat-thread-search-input" placeholder="Search messages in this chat...">
           <button type="button" class="btn btn-compact" id="chat-thread-search-clear">Close</button>
         </div>
-        <div id="chat-messages-box" class="chat-thread">
+        <div id="chat-messages-box" class="chat-thread ${activeWp !== 'default' ? `chat-wp-${activeWp}` : ''}">
           <div class="empty" style="padding:24px">Loading messages...</div>
         </div>
         <div class="chat-compose-wrap">
           <div id="chat-peer-typing-bar" class="chat-peer-typing-bar" style="display:${initialTyping ? 'flex' : 'none'}">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : ''}</div>
+          <div id="chat-reply-bar" class="chat-reply-bar" style="display:none">
+            <div class="chat-reply-bar-text">
+              <b id="chat-reply-bar-sender"></b>
+              <span id="chat-reply-bar-snippet"></span>
+            </div>
+            <button type="button" class="btn btn-compact" id="chat-reply-cancel-btn" aria-label="Cancel reply">×</button>
+          </div>
           <div id="chat-suggest-strip" class="chat-suggest-strip" aria-label="Smart chat suggestions"></div>
           <div id="chat-sticker-tray" class="chat-sticker-tray" style="display:none">
             <div class="chat-emoji-row">
@@ -4942,11 +5383,49 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
             <label for="chat-photo-input" class="btn" id="chat-photo-pick-btn" style="padding:8px 10px;font-size:13px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Send photo" aria-label="Send photo">📷</label>
             <button type="button" class="btn" id="chat-voice-record-btn" style="padding:8px 10px;font-size:13px;flex:none" title="Record voice note" aria-label="Record voice note">🎙️</button>
             <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" value="${escapeHtml(initialDraft)}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
+            <button type="button" class="btn" id="chat-schedule-draft-btn" style="padding:8px 10px;font-size:13px;flex:none" title="Schedule message" aria-label="Schedule message">⏰</button>
             <button class="btn primary" type="submit">Send</button>
           </form>
           <div id="chat-char-count" class="chat-char-count" style="display:none"></div>
         </div>
       </div>`;
+
+    const applyReplyRef = (ref: QuotedMessageRef | null) => {
+      activeReplyRef = ref;
+      const bar = document.getElementById('chat-reply-bar');
+      const senderEl = document.getElementById('chat-reply-bar-sender');
+      const snipEl = document.getElementById('chat-reply-bar-snippet');
+      if (!bar || !senderEl || !snipEl) return;
+      if (!ref) {
+        bar.style.display = 'none';
+        senderEl.textContent = '';
+        snipEl.textContent = '';
+        return;
+      }
+      senderEl.textContent = `Replying to @${ref.senderUsername}`;
+      snipEl.textContent = parseQuotedMessageText(ref.text).body || 'Attachment';
+      bar.style.display = 'flex';
+      (document.getElementById('chat-msg-input') as HTMLInputElement | null)?.focus();
+    };
+
+    document.getElementById('chat-reply-cancel-btn')?.addEventListener('click', () => applyReplyRef(null));
+
+    document.getElementById('chat-thread-ghost-off')?.addEventListener('click', () => {
+      setGhostModeEnabled(currentUser?.uid, false);
+      toast('Ghost Mode turned off');
+      void renderMessages();
+    });
+
+    document.getElementById('chat-schedule-draft-btn')?.addEventListener('click', () => {
+      const input = document.getElementById('chat-msg-input') as HTMLInputElement | null;
+      openScheduleMessageModal(chat, input?.value.trim() || '', () => {
+        if (input) {
+          input.value = '';
+          setChatDraft(currentUser?.uid, chat.id, '');
+          input.dispatchEvent(new Event('input'));
+        }
+      });
+    });
 
     const chatBoxEl = document.getElementById('chat-messages-box');
     if (chatBoxEl) {
@@ -4961,18 +5440,21 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       void renderMessages(searchInputEl.value);
     });
 
-    document.getElementById('chat-pin-toggle-btn')?.addEventListener('click', () => {
-      const nowPinned = toggleChatPrefFlag('pinned', currentUser?.uid, chat.id);
-      const pinBtn = document.getElementById('chat-pin-toggle-btn');
-      if (pinBtn) pinBtn.textContent = nowPinned ? 'Unpin' : 'Pin';
-      toast(nowPinned ? 'Conversation pinned to top' : 'Conversation unpinned');
-    });
+    const syncPinMuteMeta = () => {
+      void isPinnedNow;
+      void isMutedNow;
+    };
+    syncPinMuteMeta();
 
-    document.getElementById('chat-mute-toggle-btn')?.addEventListener('click', () => {
-      const nowMuted = toggleChatPrefFlag('muted', currentUser?.uid, chat.id);
-      const muteBtn = document.getElementById('chat-mute-toggle-btn');
-      if (muteBtn) muteBtn.textContent = nowMuted ? 'Unmute' : 'Mute';
-      toast(nowMuted ? 'Conversation muted' : 'Conversation unmuted');
+    document.getElementById('chat-thread-more-btn')?.addEventListener('click', () => {
+      openThreadMenuModal(chat, () => liveMessages, () => {
+        const box = document.getElementById('chat-messages-box');
+        if (box) {
+          const wp = getChatWallpaper(currentUser?.uid, chat.id);
+          box.className = `chat-thread ${wp !== 'default' ? `chat-wp-${wp}` : ''}`;
+        }
+        renderChatThread(false);
+      });
     });
 
     document.getElementById('chat-create-meet-btn')?.addEventListener('click', () => {
@@ -5206,10 +5688,15 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       const box = document.getElementById('chat-messages-box');
       if (!box) return;
       const liveIds = new Set(liveMessages.map((m) => m.id));
+      const hiddenSet = getMsgFlagSet('hidden', currentUser?.uid, chat.id);
+      const starredSet = getMsgFlagSet('starred', currentUser?.uid, chat.id);
+      const reactionsMap = getMsgReactionsMap(currentUser?.uid, chat.id);
+      const voiceFxMap = getVoiceFxMap(currentUser?.uid, chat.id);
+
       const allMerged = [
         ...liveMessages,
         ...pendingMessages.filter((p) => !liveIds.has(p.id)),
-      ];
+      ].filter((m) => !hiddenSet.has(m.id));
       const cleanFilter = threadSearchFilter.trim().toLowerCase();
       const merged = cleanFilter
         ? allMerged.filter(
@@ -5220,10 +5707,10 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         : allMerged;
 
       const timeBucket = Math.floor(Date.now() / 30_000);
-      const threadSignature = `${chat.id}|${cleanFilter}|${timeBucket}|${chat.lastMessage}|${merged
+      const threadSignature = `${chat.id}|${cleanFilter}|${timeBucket}|${chat.lastMessage}|${Array.from(hiddenSet).join('.')}|${Array.from(starredSet).join('.')}|${merged
         .map(
           (m) =>
-            `${m.id}:${m.senderUid === currentUser?.uid ? getMessageDeliveryStatus(m, chat.id) : ''}`
+            `${m.id}:${m.senderUid === currentUser?.uid ? getMessageDeliveryStatus(m, chat.id) : ''}:${(reactionsMap[m.id] ?? []).join('')}:${voiceFxMap[m.id] ?? 'normal'}`
         )
         .join(',')}`;
 
@@ -5283,15 +5770,51 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
 
           const isMe = m.senderUid === currentUser?.uid;
           const isPending = m.id.startsWith('pending-');
+          const isStarred = starredSet.has(m.id);
+          const reacts = reactionsMap[m.id] ?? [];
+          const activeFx = voiceFxMap[m.id] ?? 'normal';
           const tickHtml = isMe
             ? renderBubbleTickHtml(getMessageDeliveryStatus(m, chat.id))
             : '';
-          const copyBtnHtml = m.text.trim()
-            ? `<button type="button" class="bubble-copy-btn" data-copy-msg="${escapeHtml(m.text)}" title="Copy message">Copy</button>`
+          const starHtml = isStarred ? `<span class="bubble-star-mark" title="Starred">★</span>` : '';
+          const reactRowHtml = reacts.length
+            ? `<div class="bubble-reactions-row">${reacts
+                .map(
+                  (em) =>
+                    `<button type="button" class="bubble-reaction-btn" data-toggle-react-msg="${escapeHtml(m.id)}" data-toggle-react-emoji="${escapeHtml(em)}" aria-label="Remove reaction ${escapeHtml(em)}">${escapeHtml(em)}</button>`
+                )
+                .join('')}</div>`
             : '';
-          return `${dayDividerHtml}<div class="bubble ${isMe ? 'me' : ''}">${renderChatMessageContentHtml(m.text, m.imageDataUrl, m.audioDataUrl, m.audioDurationSec)}<div class="bubble-meta"><span>@${escapeHtml(m.senderUsername)} · ${isPending ? 'Sending...' : escapeHtml(formatTime(m.createdAt))}${tickHtml}</span>${copyBtnHtml}</div></div>`;
+          const actionBtnHtml = !isPending
+            ? `<button type="button" class="bubble-more-btn" data-msg-actions-id="${escapeHtml(m.id)}" aria-label="Message actions" title="Message actions">⋯</button>`
+            : '';
+          return `${dayDividerHtml}<div class="bubble-wrap ${isMe ? 'me' : ''}" data-bubble-msg-id="${escapeHtml(m.id)}"><div class="bubble ${isMe ? 'me' : ''}">${renderChatMessageContentHtml(m.text, m.imageDataUrl, m.audioDataUrl, m.audioDurationSec, m.id, activeFx)}<div class="bubble-meta"><span>@${escapeHtml(m.senderUsername)} · ${isPending ? 'Sending...' : escapeHtml(formatTime(m.createdAt))}${tickHtml}</span><span class="bubble-actions-inline">${starHtml}${actionBtnHtml}</span></div></div>${reactRowHtml}</div>`;
         })
         .join('');
+
+      box.querySelectorAll<HTMLAudioElement>('audio[data-voice-audio-id]').forEach((audioEl) => {
+        const fx = (audioEl.dataset.voiceActiveFx as VoiceEffectId) || 'normal';
+        applyAudioEffectToElement(audioEl, fx);
+        audioEl.addEventListener('play', () => applyAudioEffectToElement(audioEl, (audioEl.dataset.voiceActiveFx as VoiceEffectId) || 'normal'));
+      });
+
+      box.querySelectorAll<HTMLButtonElement>('[data-voice-fx-msg]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const msgId = btn.dataset.voiceFxMsg;
+          const fxId = btn.dataset.voiceFxId as VoiceEffectId;
+          if (!msgId || !fxId) return;
+          setVoiceFx(currentUser?.uid, chat.id, msgId, fxId);
+          const audioEl = box.querySelector<HTMLAudioElement>(`audio[data-voice-audio-id="${msgId}"]`);
+          if (audioEl) {
+            audioEl.dataset.voiceActiveFx = fxId;
+            applyAudioEffectToElement(audioEl, fxId);
+          }
+          box.querySelectorAll<HTMLButtonElement>(`[data-voice-fx-msg="${msgId}"]`).forEach((b) => {
+            b.classList.toggle('active', b.dataset.voiceFxId === fxId);
+          });
+          toast(`Voice mode: ${getVoiceEffectSpec(fxId).label}`);
+        });
+      });
 
       box.querySelectorAll<HTMLElement>('[data-lightbox-img]').forEach((img) => {
         img.addEventListener('click', () => {
@@ -5299,17 +5822,42 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
           if (src) openImageLightboxModal(src, img.dataset.lightboxCaption || 'Shared Photo');
         });
       });
-      box.querySelectorAll<HTMLButtonElement>('[data-copy-msg]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const msgText = btn.dataset.copyMsg || '';
-          if (!msgText) return;
-          try {
-            await navigator.clipboard.writeText(msgText);
-            toast('Message copied');
-          } catch {
-            toast('Unable to copy message');
-          }
+
+      box.querySelectorAll<HTMLButtonElement>('[data-toggle-react-msg]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const msgId = btn.dataset.toggleReactMsg;
+          const emoji = btn.dataset.toggleReactEmoji;
+          if (!msgId || !emoji) return;
+          toggleMsgReaction(currentUser?.uid, chat.id, msgId, emoji);
+          renderChatThread(true);
         });
+      });
+
+      const openMsgMenuById = (msgId: string) => {
+        const targetMsg = merged.find((x) => x.id === msgId);
+        if (!targetMsg) return;
+        openMessageActionsModal(chat, targetMsg, {
+          onReply: (ref) => applyReplyRef(ref),
+          onChanged: () => renderChatThread(true),
+        });
+      };
+
+      box.querySelectorAll<HTMLButtonElement>('[data-msg-actions-id]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.msgActionsId;
+          if (id) openMsgMenuById(id);
+        });
+      });
+
+      box.querySelectorAll<HTMLElement>('[data-bubble-msg-id]').forEach((wrap) => {
+        const id = wrap.dataset.bubbleMsgId;
+        if (!id || id.startsWith('pending-')) return;
+        wrap.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          openMsgMenuById(id);
+        });
+        attachLongPressHandler(wrap, () => openMsgMenuById(id));
       });
 
       lastThreadRenderSignature = threadSignature;
@@ -5830,12 +6378,17 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       if (stickerTray) stickerTray.style.display = 'none';
       const input = document.getElementById('chat-msg-input') as HTMLInputElement;
       const submitBtn = document.querySelector<HTMLButtonElement>('#chat-send-form button[type="submit"]');
-      const text = input.value.trim();
+      const rawInputText = input.value.trim();
+      if (!rawInputText) return;
+      const text = activeReplyRef
+        ? formatQuotedMessageText(activeReplyRef, rawInputText)
+        : rawInputText;
       if (!text) return;
 
       clearTypingIdleTimer();
       pushTypingHeartbeat(chat.id, 'idle');
       setChatDraft(currentUser?.uid, chat.id, '');
+      applyReplyRef(null);
 
       const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const optimistic: ChatMessageRecord = {
@@ -5890,6 +6443,15 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
   const q = queryText.trim().toLowerCase();
   const pinnedSet = getChatPrefSet('pinned', currentUser?.uid);
   const mutedSet = getChatPrefSet('muted', currentUser?.uid);
+  const archivedSet = getChatPrefSet('archived', currentUser?.uid);
+  const lockedSet = getChatPrefSet('locked', currentUser?.uid);
+  const ghostMode = isGhostModeEnabled(currentUser?.uid);
+  const schedQueueCount = getPendingScheduledMessages(
+    getScheduledMessagesQueue(currentUser?.uid),
+    Date.now()
+  ).length;
+  const autoReplyOn = getAutoReplyRule(currentUser?.uid).enabled;
+
   const visibleChats = chatsList
     .filter((c) => {
       if (c.isGroup || !currentUser) return true;
@@ -5903,12 +6465,22 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       return (b.updatedAt?.seconds ?? 0) - (a.updatedAt?.seconds ?? 0);
     });
 
-  const directCount = visibleChats.filter((c) => !c.isGroup).length;
-  const groupsCount = visibleChats.filter((c) => c.isGroup).length;
-  const unreadChats = visibleChats.filter((c) => getChatCounts(c).unreadCount > 0);
+  const mainInboxChats = visibleChats.filter((c) => !archivedSet.has(c.id) && !lockedSet.has(c.id));
+  const archivedChats = visibleChats.filter((c) => archivedSet.has(c.id) && !lockedSet.has(c.id));
+  const lockedChats = visibleChats.filter((c) => lockedSet.has(c.id));
+  const directCount = mainInboxChats.filter((c) => !c.isGroup).length;
+  const groupsCount = mainInboxChats.filter((c) => c.isGroup).length;
+  const unreadChats = mainInboxChats.filter((c) => getChatCounts(c).unreadCount > 0);
   const unreadChatsCount = unreadChats.length;
+  const isLockedTabBlocked = activeChatInboxFilter === 'locked' && lockedChats.length > 0 && !vaultUnlockedInSession;
 
-  const filtered = visibleChats
+  const filtered = (
+    activeChatInboxFilter === 'archived'
+      ? archivedChats
+      : activeChatInboxFilter === 'locked'
+      ? lockedChats
+      : mainInboxChats
+  )
     .filter((c) => {
       if (activeChatInboxFilter === 'direct') return !c.isGroup;
       if (activeChatInboxFilter === 'groups') return c.isGroup;
@@ -5921,7 +6493,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     });
 
   const inboxTimeBucket = Math.floor(Date.now() / 30_000);
-  const inboxSignature = `${activeChatInboxFilter}|${q}|${inboxTimeBucket}|${visibleChats.length}|${unreadChatsCount}|${filtered
+  const inboxSignature = `${activeChatInboxFilter}|${q}|${inboxTimeBucket}|${ghostMode ? 1 : 0}|${vaultUnlockedInSession ? 1 : 0}|${schedQueueCount}|${autoReplyOn ? 1 : 0}|${mainInboxChats.length}|${archivedChats.length}|${lockedChats.length}|${unreadChatsCount}|${filtered
     .map((c) => {
       const counts = getChatCounts(c);
       const typingLabel = getChatTypingStatus(c, currentUser?.uid)?.label ?? '';
@@ -5935,7 +6507,7 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         !typingLabel && !draftVal && latestMsg && latestMsg.senderUid === currentUser?.uid
           ? getMessageDeliveryStatus(latestMsg, c.id)
           : '';
-      return `${c.id}:${c.updatedAt?.seconds ?? 0}:${counts.unreadCount}:${counts.totalMessages}:${pinnedSet.has(c.id) ? 1 : 0}:${mutedSet.has(c.id) ? 1 : 0}:${typingLabel}:${draftVal}:${delivery}:${c.lastMessage}`;
+      return `${c.id}:${c.updatedAt?.seconds ?? 0}:${counts.unreadCount}:${counts.totalMessages}:${pinnedSet.has(c.id) ? 1 : 0}:${mutedSet.has(c.id) ? 1 : 0}:${archivedSet.has(c.id) ? 1 : 0}:${lockedSet.has(c.id) ? 1 : 0}:${typingLabel}:${draftVal}:${delivery}:${c.lastMessage}`;
     })
     .join(';')}`;
 
@@ -5948,42 +6520,70 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
   const emptySubtext =
     activeChatInboxFilter === 'unread'
       ? 'You are all caught up — no unread private messages.'
+      : activeChatInboxFilter === 'archived'
+      ? 'Archive quiet conversations from the ⋯ menu to keep your main inbox clean.'
+      : activeChatInboxFilter === 'locked'
+      ? 'Lock sensitive chats from the ⋯ menu to hide them behind your vault PIN.'
       : activeChatInboxFilter === 'groups'
       ? 'Create a Group Chat above to message up to 20 members together.'
       : currentUser
       ? 'Start a private 1-on-1 conversation with + New Chat or create a Group Chat.'
       : 'Sign in with Google to view and send private messages.';
 
+  const vaultConfig = getChatVaultPinConfig(currentUser?.uid);
+  const canBiometricUnlock = typeof window !== 'undefined' && 'PublicKeyCredential' in window;
+
   contentEl.innerHTML = `
-    <div class="section-head">
-      <h2>${escapeHtml(t('messagesTitle'))}</h2>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    <div class="inbox-head">
+      <div class="inbox-head-top">
+        <h2>${escapeHtml(t('messagesTitle'))}</h2>
+        <button class="icon-btn" id="messages-refresh" aria-label="Refresh">
+          <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+      <div class="inbox-head-actions">
         <button class="btn btn-compact primary" id="new-direct-chat-btn">+ New Chat</button>
         <button class="btn btn-compact" id="new-group-btn">+ ${escapeHtml(t('newGroup'))}</button>
+        <button class="btn btn-compact inbox-toolbar-btn ${ghostMode ? 'is-active' : ''}" id="inbox-ghost-toggle" title="Hide read receipts, typing status, and chimes">${ghostMode ? 'Ghost On' : 'Ghost'}</button>
+        <button class="btn btn-compact" id="inbox-tools-btn" title="Scheduler, Auto-Reply & Broadcast">Tools${schedQueueCount > 0 || autoReplyOn ? ` · ${schedQueueCount || 'AR'}` : ''}</button>
         ${
           unreadChatsCount > 0
             ? `<button class="btn btn-compact" id="inbox-mark-all-read">Mark all read</button>`
             : ''
         }
-        <button class="icon-btn" id="messages-refresh" aria-label="Refresh">
-          <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-        </button>
       </div>
     </div>
-    <div class="request-tabs" style="gap:16px;margin-bottom:10px">
-      <button class="${activeChatInboxFilter === 'all' ? 'selected' : ''}" data-inbox-filter="all">All <span class="chat-count-pill">${visibleChats.length}</span></button>
-      <button class="${activeChatInboxFilter === 'direct' ? 'selected' : ''}" data-inbox-filter="direct">Private <span class="chat-count-pill">${directCount}</span></button>
-      <button class="${activeChatInboxFilter === 'groups' ? 'selected' : ''}" data-inbox-filter="groups">Groups <span class="chat-count-pill">${groupsCount}</span></button>
-      <button class="${activeChatInboxFilter === 'unread' ? 'selected' : ''}" data-inbox-filter="unread">Unread ${unreadChatsCount > 0 ? `<span class="chat-unread-badge" style="height:18px;min-width:18px;font-size:10px">${unreadChatsCount}</span>` : `<span class="chat-count-pill">0</span>`}</button>
+    ${ghostMode ? `<div class="inbox-ghost-banner"><span>Ghost Mode active · Read receipts, typing, and alert chimes are paused</span><button type="button" id="inbox-ghost-off">Turn off</button></div>` : ''}
+    <div class="request-tabs inbox-filter-tabs" style="margin-bottom:10px">
+      <button class="${activeChatInboxFilter === 'all' ? 'selected' : ''}" data-inbox-filter="all">All <span class="chat-meta-text">· ${mainInboxChats.length}</span></button>
+      <button class="${activeChatInboxFilter === 'direct' ? 'selected' : ''}" data-inbox-filter="direct">Private <span class="chat-meta-text">· ${directCount}</span></button>
+      <button class="${activeChatInboxFilter === 'groups' ? 'selected' : ''}" data-inbox-filter="groups">Groups <span class="chat-meta-text">· ${groupsCount}</span></button>
+      <button class="${activeChatInboxFilter === 'unread' ? 'selected' : ''}" data-inbox-filter="unread">Unread ${unreadChatsCount > 0 ? `<span class="chat-unread-badge" style="height:18px;min-width:18px;font-size:10px">${unreadChatsCount}</span>` : `<span class="chat-meta-text">· 0</span>`}</button>
+      <button class="${activeChatInboxFilter === 'archived' ? 'selected' : ''}" data-inbox-filter="archived">Archived <span class="chat-meta-text">· ${archivedChats.length}</span></button>
+      <button class="${activeChatInboxFilter === 'locked' ? 'selected' : ''}" data-inbox-filter="locked">Locked <span class="chat-meta-text">· ${lockedChats.length}</span></button>
     </div>
     ${
-      filtered.length
+      isLockedTabBlocked
+        ? `<div class="chat-vault-card">
+            <h3>Locked Chats Vault</h3>
+            <p>${vaultConfig ? 'Enter your PIN to reveal hidden conversations.' : 'Set a 4–6 digit vault PIN to unlock and manage hidden chats.'}</p>
+            <form id="vault-unlock-form" style="display:flex;flex-direction:column;align-items:center;gap:10px">
+              <input id="vault-pin-entry" class="chat-pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="••••" autocomplete="off" aria-label="Vault PIN">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                <button type="submit" class="btn primary">${vaultConfig ? 'Unlock Vault' : 'Set PIN & Unlock'}</button>
+                ${vaultConfig && canBiometricUnlock ? `<button type="button" class="btn" id="vault-bio-btn">Use Device Lock</button>` : ''}
+              </div>
+            </form>
+          </div>`
+        : filtered.length
         ? `<div class="chat-list-stack">${filtered
             .map((c) => {
               const title = getChatDisplayTitle(c);
               const peer = getChatPeerProfile(c);
               const isPinned = pinnedSet.has(c.id);
               const isMuted = mutedSet.has(c.id);
+              const isArchived = archivedSet.has(c.id);
+              const isLocked = lockedSet.has(c.id);
               const { unreadCount, totalMessages } = getChatCounts(c);
               const chatMsgs = chatMessagesMap.get(c.id) ?? [];
               const latestMsg = chatMsgs.reduce<ChatMessageRecord | null>((latest, m) => {
@@ -6002,31 +6602,41 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
                 : c.isGroup && latestMsg?.senderUsername
                 ? `@${latestMsg.senderUsername}: `
                 : '';
+              const previewClean = parseQuotedMessageText(c.lastMessage || '').body || c.lastMessage || 'Start chatting';
               const previewHtml = typingStatus
                 ? renderTypingIndicatorHtml(typingStatus.label)
                 : draftText
                 ? `<span class="chat-draft-tag">Draft:</span>${escapeHtml(draftText)}`
-                : `${previewTickHtml}${escapeHtml(previewPrefix)}${escapeHtml(c.lastMessage || 'Start chatting')}`;
+                : `${previewTickHtml}${escapeHtml(previewPrefix)}${escapeHtml(previewClean)}`;
+              const metaFlags = [
+                isPinned ? 'Pinned' : '',
+                isMuted ? 'Muted' : '',
+                isArchived ? 'Archived' : '',
+                isLocked ? 'Locked' : '',
+                c.isGroup ? 'Group' : '',
+              ].filter(Boolean);
               return `
-                <button class="chat-row-card ${unreadCount > 0 ? 'has-unread' : ''} ${isPinned ? 'is-pinned' : ''}" data-chat-id="${escapeHtml(c.id)}">
-                  <span class="avatar-large" style="width:50px;height:50px;border-radius:50%;font-size:17px">${c.isGroup ? 'G' : avatarHtml(title, getMemberPhotoUrl(peer?.uid, peer?.photoUrl))}</span>
-                  <span class="chat-row-main">
-                    <span class="chat-row-top">
-                      <span class="chat-row-title">${escapeHtml(title)}</span>
-                      ${isPinned ? '<span class="chat-pin-label">Pinned</span>' : ''}
-                      ${isMuted ? '<span class="chat-mute-label">Muted</span>' : ''}
-                      ${c.isGroup ? '<span class="chat-count-pill">Group</span>' : renderPresenceHtml(peer)}
+                <div class="chat-row-shell" data-chat-shell-id="${escapeHtml(c.id)}">
+                  <button class="chat-row-card ${unreadCount > 0 ? 'has-unread' : ''} ${isPinned ? 'is-pinned' : ''}" data-chat-id="${escapeHtml(c.id)}">
+                    <span class="avatar-large" style="width:50px;height:50px;border-radius:50%;font-size:17px">${c.isGroup ? 'G' : avatarHtml(title, getMemberPhotoUrl(peer?.uid, peer?.photoUrl))}</span>
+                    <span class="chat-row-main">
+                      <span class="chat-row-top">
+                        <span class="chat-row-title">${escapeHtml(title)}</span>
+                        ${metaFlags.length ? `<span class="chat-meta-text">· ${escapeHtml(metaFlags.join(' · '))}</span>` : ''}
+                        ${c.isGroup ? '' : renderPresenceHtml(peer)}
+                      </span>
+                      <div class="chat-row-preview">${previewHtml}</div>
                     </span>
-                    <div class="chat-row-preview">${previewHtml}</div>
-                  </span>
-                  <span class="chat-row-meta">
-                    <small class="chat-row-time">${escapeHtml(formatTime(c.updatedAt))}</small>
-                    <span style="display:flex;align-items:center;gap:6px">
-                      ${unreadCount > 0 ? `<span class="chat-unread-badge">${unreadCount}</span>` : ''}
-                      ${totalMessages > 0 ? `<span class="chat-count-pill">${totalMessages}</span>` : ''}
+                    <span class="chat-row-meta">
+                      <small class="chat-row-time">${escapeHtml(formatTime(c.updatedAt))}</small>
+                      <span style="display:flex;align-items:center;gap:6px">
+                        ${unreadCount > 0 ? `<span class="chat-unread-badge">${unreadCount}</span>` : ''}
+                        ${totalMessages > 0 ? `<span class="chat-meta-text">${totalMessages}</span>` : ''}
+                      </span>
                     </span>
-                  </span>
-                </button>`;
+                  </button>
+                  <button type="button" class="chat-row-more-btn" data-chat-more-id="${escapeHtml(c.id)}" aria-label="Actions for ${escapeHtml(title)}" title="More actions">⋯</button>
+                </div>`;
             })
             .join('')}</div>`
         : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></div><h2>${activeChatInboxFilter === 'all' ? 'No conversations yet' : 'Nothing here yet'}</h2><p>${emptySubtext}</p></div>`
@@ -6039,6 +6649,34 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
 
   document.getElementById('new-direct-chat-btn')?.addEventListener('click', openNewDirectChatModal);
   document.getElementById('new-group-btn')?.addEventListener('click', openCreateGroupModal);
+  document.getElementById('inbox-ghost-toggle')?.addEventListener('click', () => {
+    if (!currentUser?.uid) {
+      toast('Sign in with Google to use Ghost Mode');
+      return;
+    }
+    const next = !isGhostModeEnabled(currentUser.uid);
+    setGhostModeEnabled(currentUser.uid, next);
+    toast(next ? 'Ghost Mode ON · Read receipts & typing hidden' : 'Ghost Mode turned off');
+    lastInboxRenderSignature = '';
+    void renderMessages(searchInputEl.value, true);
+  });
+  document.getElementById('inbox-ghost-off')?.addEventListener('click', () => {
+    if (!currentUser?.uid) {
+      toast('Sign in with Google to use Ghost Mode');
+      return;
+    }
+    setGhostModeEnabled(currentUser.uid, false);
+    toast('Ghost Mode turned off');
+    lastInboxRenderSignature = '';
+    void renderMessages(searchInputEl.value, true);
+  });
+  document.getElementById('inbox-tools-btn')?.addEventListener('click', () => {
+    if (!currentUser?.uid) {
+      toast('Sign in with Google to use Inbox Power Tools');
+      return;
+    }
+    openInboxPowerToolsModal('scheduled');
+  });
   document.getElementById('inbox-mark-all-read')?.addEventListener('click', () => {
     unreadChats.forEach((c) => markChatAsRead(c));
     toast('All conversations marked read');
@@ -6049,15 +6687,70 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     lastInboxRenderSignature = '';
     void renderMessages(searchInputEl.value);
   });
+
+  document.getElementById('vault-unlock-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const pinInput = document.getElementById('vault-pin-entry') as HTMLInputElement | null;
+    const pin = pinInput?.value.trim() || '';
+    if (!isValidVaultPin(pin)) {
+      toast('Enter a 4–6 digit PIN');
+      return;
+    }
+    const existingCfg = getChatVaultPinConfig(currentUser?.uid);
+    if (!existingCfg) {
+      setChatVaultPinConfig(currentUser?.uid, pin);
+      vaultUnlockedInSession = true;
+      toast('Vault PIN created and unlocked');
+      lastInboxRenderSignature = '';
+      void renderMessages(searchInputEl.value, true);
+      return;
+    }
+    if (verifyVaultPin(pin, existingCfg.salt, existingCfg.hash)) {
+      vaultUnlockedInSession = true;
+      toast('Vault unlocked');
+      lastInboxRenderSignature = '';
+      void renderMessages(searchInputEl.value, true);
+    } else {
+      toast('Incorrect vault PIN');
+      if (pinInput) pinInput.value = '';
+    }
+  });
+
+  document.getElementById('vault-bio-btn')?.addEventListener('click', async () => {
+    try {
+      const challenge = new Uint8Array(32);
+      crypto.getRandomValues(challenge);
+      const cred = await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          timeout: 30000,
+          userVerification: 'preferred',
+        },
+      });
+      if (cred) {
+        vaultUnlockedInSession = true;
+        toast('Vault unlocked');
+        lastInboxRenderSignature = '';
+        void renderMessages(searchInputEl.value, true);
+      }
+    } catch {
+      toast('Use your Vault PIN to unlock on this browser');
+    }
+  });
+
   contentEl.querySelectorAll<HTMLButtonElement>('[data-inbox-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const next = btn.dataset.inboxFilter as 'all' | 'direct' | 'groups' | 'unread';
+      const next = btn.dataset.inboxFilter as 'all' | 'direct' | 'groups' | 'unread' | 'archived' | 'locked';
       if (!next || next === activeChatInboxFilter) return;
+      if (next !== 'locked' && activeChatInboxFilter === 'locked') {
+        vaultUnlockedInSession = false;
+      }
       activeChatInboxFilter = next;
       lastInboxRenderSignature = '';
       void renderMessages(searchInputEl.value, true);
     });
   });
+
   contentEl.querySelectorAll<HTMLButtonElement>('[data-chat-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const found = chatsList.find((x) => x.id === btn.dataset.chatId) ?? null;
@@ -6068,6 +6761,770 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         void renderMessages();
       }
     });
+  });
+
+  const openRowMenu = (chatId: string) => {
+    const found = chatsList.find((x) => x.id === chatId);
+    if (found) {
+      openChatRowActionsModal(found);
+    }
+  };
+
+  contentEl.querySelectorAll<HTMLButtonElement>('[data-chat-more-id]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const id = btn.dataset.chatMoreId;
+      if (id) openRowMenu(id);
+    });
+  });
+
+  contentEl.querySelectorAll<HTMLElement>('[data-chat-shell-id]').forEach((shell) => {
+    const id = shell.dataset.chatShellId;
+    if (!id) return;
+    shell.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      openRowMenu(id);
+    });
+    attachLongPressHandler(shell, () => openRowMenu(id));
+  });
+}
+
+function openVaultPinSetupModal(onDone: () => void): void {
+  const existing = getChatVaultPinConfig(currentUser?.uid);
+  openModal(`
+    <h2>${existing ? 'Verify or Update Vault PIN' : 'Create Vault PIN'}</h2>
+    <p>Protect locked chats with a 4–6 digit PIN on this device.</p>
+    <form id="setup-vault-pin-form" style="display:flex;flex-direction:column;align-items:center;gap:10px;margin-top:12px">
+      <input id="setup-vault-pin-input" class="chat-pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="••••" autocomplete="off" aria-label="4 to 6 digit PIN">
+      <div style="display:flex;gap:8px">
+        <button type="button" class="btn" id="setup-vault-cancel">Cancel</button>
+        <button type="submit" class="btn primary">Save PIN</button>
+      </div>
+    </form>
+  `);
+  document.getElementById('setup-vault-cancel')?.addEventListener('click', closeModal);
+  document.getElementById('setup-vault-pin-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = (document.getElementById('setup-vault-pin-input') as HTMLInputElement | null)?.value.trim() || '';
+    if (!isValidVaultPin(val)) {
+      toast('Enter a 4–6 digit PIN');
+      return;
+    }
+    setChatVaultPinConfig(currentUser?.uid, val);
+    vaultUnlockedInSession = true;
+    closeModal();
+    onDone();
+  });
+}
+
+function openChatAppearanceModal(chat: ChatRecord, onChanged?: () => void): void {
+  const uid = currentUser?.uid;
+  const currentWp = getChatWallpaper(uid, chat.id);
+  const currentTone = getChatTone(uid, chat.id);
+  openModal(`
+    <h2>Chat Theme & Tone</h2>
+    <p>${escapeHtml(getChatDisplayTitle(chat))}</p>
+    <div style="text-align:left;margin-top:10px">
+      <div class="chat-field-label">Wallpaper Theme</div>
+      <div class="chat-wp-swatches">
+        ${CHAT_WALLPAPERS.map(
+          (w) =>
+            `<button type="button" class="chat-wp-swatch ${currentWp === w.id ? 'active' : ''}" data-pick-wp="${w.id}"><span class="chat-wp-dot" style="background:${w.swatch}"></span><span>${escapeHtml(w.label)}</span></button>`
+        ).join('')}
+      </div>
+      <div class="chat-field-label" style="margin-top:14px">Alert Tone & Vibration</div>
+      <div class="chat-action-list">
+        ${CHAT_TONES.map(
+          (tone) =>
+            `<button type="button" class="chat-action-item" data-pick-tone="${tone.id}"><span>${escapeHtml(tone.label)} <span class="chat-meta-text">· ${escapeHtml(tone.description)}</span></span><span>${currentTone === tone.id ? 'Active' : 'Select'}</span></button>`
+        ).join('')}
+      </div>
+    </div>
+    <div style="margin-top:14px">
+      <button type="button" class="btn" id="appearance-done-btn">Done</button>
+    </div>
+  `);
+  document.getElementById('appearance-done-btn')?.addEventListener('click', closeModal);
+  document.querySelectorAll<HTMLButtonElement>('[data-pick-wp]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wp = btn.dataset.pickWp as ChatWallpaperId;
+      setChatWallpaper(uid, chat.id, wp);
+      document.querySelectorAll<HTMLButtonElement>('[data-pick-wp]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.pickWp === wp);
+      });
+      onChanged?.();
+      toast(`Wallpaper set to ${CHAT_WALLPAPERS.find((w) => w.id === wp)?.label || wp}`);
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-pick-tone]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const toneId = btn.dataset.pickTone as ChatToneId;
+      setChatTone(uid, chat.id, toneId);
+      playChatAlertTone(toneId);
+      openChatAppearanceModal(chat, onChanged);
+      toast(`Alert tone: ${getChatToneSpec(toneId).label}`);
+    });
+  });
+}
+
+function openChatRowActionsModal(chat: ChatRecord): void {
+  const uid = currentUser?.uid;
+  if (!uid) return;
+  const title = getChatDisplayTitle(chat);
+  const pinned = getChatPrefSet('pinned', uid).has(chat.id);
+  const muted = getChatPrefSet('muted', uid).has(chat.id);
+  const archived = getChatPrefSet('archived', uid).has(chat.id);
+  const locked = getChatPrefSet('locked', uid).has(chat.id);
+  const isUnread = getChatCounts(chat).unreadCount > 0;
+  const refresh = () => {
+    lastInboxRenderSignature = '';
+    syncTabBadges();
+    void renderMessages(searchInputEl.value, true);
+  };
+
+  openModal(`
+    <h2>${escapeHtml(title)}</h2>
+    <div class="chat-action-list">
+      <button type="button" class="chat-action-item" id="row-act-pin"><span>${pinned ? 'Unpin from top' : 'Pin to top'}</span><span>${pinned ? 'On' : ''}</span></button>
+      <button type="button" class="chat-action-item" id="row-act-mute"><span>${muted ? 'Unmute alerts' : 'Mute alerts'}</span><span>${muted ? 'Muted' : ''}</span></button>
+      <button type="button" class="chat-action-item" id="row-act-unread"><span>${isUnread ? 'Mark as read' : 'Mark as unread'}</span><span></span></button>
+      <button type="button" class="chat-action-item" id="row-act-archive"><span>${archived ? 'Unarchive conversation' : 'Archive conversation'}</span><span></span></button>
+      <button type="button" class="chat-action-item" id="row-act-lock"><span>${locked ? 'Unlock & unhide chat' : 'Lock & hide in Vault'}</span><span></span></button>
+      <button type="button" class="chat-action-item" id="row-act-theme"><span>Wallpaper & custom tone</span><span>›</span></button>
+      <button type="button" class="chat-action-item" id="row-act-schedule"><span>Schedule message</span><span>›</span></button>
+      <button type="button" class="chat-action-item" id="row-act-export"><span>Export chat (.txt)</span><span>›</span></button>
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn" id="row-act-close">Close</button>
+    </div>
+  `);
+
+  document.getElementById('row-act-close')?.addEventListener('click', closeModal);
+  document.getElementById('row-act-pin')?.addEventListener('click', () => {
+    const next = toggleChatPrefFlag('pinned', uid, chat.id);
+    toast(next ? 'Conversation pinned' : 'Conversation unpinned');
+    closeModal();
+    refresh();
+  });
+  document.getElementById('row-act-mute')?.addEventListener('click', () => {
+    const next = toggleChatPrefFlag('muted', uid, chat.id);
+    toast(next ? 'Conversation muted' : 'Conversation unmuted');
+    closeModal();
+    refresh();
+  });
+  document.getElementById('row-act-unread')?.addEventListener('click', () => {
+    if (isUnread) {
+      markChatAsRead(chat);
+      toast('Marked as read');
+    } else {
+      const set = getChatPrefSet('unread', uid);
+      set.add(chat.id);
+      saveChatPrefSet('unread', uid, set);
+      toast('Marked as unread');
+    }
+    closeModal();
+    refresh();
+  });
+  document.getElementById('row-act-archive')?.addEventListener('click', () => {
+    const next = toggleChatPrefFlag('archived', uid, chat.id);
+    toast(next ? 'Moved to Archived' : 'Moved back to inbox');
+    closeModal();
+    refresh();
+  });
+  document.getElementById('row-act-lock')?.addEventListener('click', () => {
+    if (!locked && !getChatVaultPinConfig(uid)) {
+      openVaultPinSetupModal(() => {
+        const set = getChatPrefSet('locked', uid);
+        set.add(chat.id);
+        saveChatPrefSet('locked', uid, set);
+        toast('Chat locked in Vault');
+        refresh();
+      });
+      return;
+    }
+    const next = toggleChatPrefFlag('locked', uid, chat.id);
+    toast(next ? 'Chat hidden in Locked Vault' : 'Chat unlocked');
+    closeModal();
+    refresh();
+  });
+  document.getElementById('row-act-theme')?.addEventListener('click', () => {
+    openChatAppearanceModal(chat);
+  });
+  document.getElementById('row-act-schedule')?.addEventListener('click', () => {
+    openScheduleMessageModal(chat, '');
+  });
+  document.getElementById('row-act-export')?.addEventListener('click', () => {
+    const msgs = chatMessagesMap.get(chat.id) ?? [];
+    exportChatHistoryFile(chat, msgs);
+    closeModal();
+  });
+}
+
+function openThreadMenuModal(
+  chat: ChatRecord,
+  getMessages: () => ChatMessageRecord[],
+  onAppearanceChanged: () => void
+): void {
+  const uid = currentUser?.uid;
+  if (!uid) return;
+  const pinned = getChatPrefSet('pinned', uid).has(chat.id);
+  const muted = getChatPrefSet('muted', uid).has(chat.id);
+  const archived = getChatPrefSet('archived', uid).has(chat.id);
+  const locked = getChatPrefSet('locked', uid).has(chat.id);
+  const starredCount = getMsgFlagSet('starred', uid, chat.id).size;
+  const hiddenCount = getMsgFlagSet('hidden', uid, chat.id).size;
+
+  openModal(`
+    <h2>${escapeHtml(getChatDisplayTitle(chat))}</h2>
+    <div class="chat-action-list">
+      <button type="button" class="chat-action-item" id="thr-act-starred"><span>Starred messages</span><span class="chat-meta-text">${starredCount}</span></button>
+      <button type="button" class="chat-action-item" id="thr-act-hidden"><span>Hidden / Deleted messages</span><span class="chat-meta-text">${hiddenCount}</span></button>
+      <button type="button" class="chat-action-item" id="thr-act-theme"><span>Wallpaper & alert tone</span><span>›</span></button>
+      <button type="button" class="chat-action-item" id="thr-act-schedule"><span>Schedule message</span><span>›</span></button>
+      <button type="button" class="chat-action-item" id="thr-act-pin"><span>${pinned ? 'Unpin conversation' : 'Pin conversation'}</span><span>${pinned ? 'On' : ''}</span></button>
+      <button type="button" class="chat-action-item" id="thr-act-mute"><span>${muted ? 'Unmute conversation' : 'Mute conversation'}</span><span>${muted ? 'Muted' : ''}</span></button>
+      <button type="button" class="chat-action-item" id="thr-act-unread"><span>Mark unread & exit</span><span>›</span></button>
+      <button type="button" class="chat-action-item" id="thr-act-archive"><span>${archived ? 'Unarchive conversation' : 'Archive conversation'}</span><span></span></button>
+      <button type="button" class="chat-action-item" id="thr-act-lock"><span>${locked ? 'Unlock from Vault' : 'Lock in Vault'}</span><span></span></button>
+      <button type="button" class="chat-action-item" id="thr-act-export"><span>Export chat (.txt)</span><span>›</span></button>
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn" id="thr-act-close">Close</button>
+    </div>
+  `);
+
+  document.getElementById('thr-act-close')?.addEventListener('click', closeModal);
+  document.getElementById('thr-act-starred')?.addEventListener('click', () => {
+    openStarredMessagesModal(chat, getMessages(), onAppearanceChanged);
+  });
+  document.getElementById('thr-act-hidden')?.addEventListener('click', () => {
+    openHiddenMessagesModal(chat, getMessages(), onAppearanceChanged);
+  });
+  document.getElementById('thr-act-theme')?.addEventListener('click', () => {
+    openChatAppearanceModal(chat, onAppearanceChanged);
+  });
+  document.getElementById('thr-act-schedule')?.addEventListener('click', () => {
+    const input = document.getElementById('chat-msg-input') as HTMLInputElement | null;
+    openScheduleMessageModal(chat, input?.value.trim() || '');
+  });
+  document.getElementById('thr-act-pin')?.addEventListener('click', () => {
+    const next = toggleChatPrefFlag('pinned', uid, chat.id);
+    toast(next ? 'Conversation pinned' : 'Conversation unpinned');
+    closeModal();
+  });
+  document.getElementById('thr-act-mute')?.addEventListener('click', () => {
+    const next = toggleChatPrefFlag('muted', uid, chat.id);
+    toast(next ? 'Conversation muted' : 'Conversation unmuted');
+    closeModal();
+  });
+  document.getElementById('thr-act-unread')?.addEventListener('click', () => {
+    const set = getChatPrefSet('unread', uid);
+    set.add(chat.id);
+    saveChatPrefSet('unread', uid, set);
+    cleanupChatSubscription();
+    activeChat = null;
+    closeModal();
+    lastInboxRenderSignature = '';
+    void renderMessages(searchInputEl.value, true);
+    toast('Marked as unread');
+  });
+  document.getElementById('thr-act-archive')?.addEventListener('click', () => {
+    const next = toggleChatPrefFlag('archived', uid, chat.id);
+    toast(next ? 'Conversation archived' : 'Conversation unarchived');
+    closeModal();
+  });
+  document.getElementById('thr-act-lock')?.addEventListener('click', () => {
+    if (!locked && !getChatVaultPinConfig(uid)) {
+      openVaultPinSetupModal(() => {
+        const set = getChatPrefSet('locked', uid);
+        set.add(chat.id);
+        saveChatPrefSet('locked', uid, set);
+        toast('Chat locked in Vault');
+      });
+      return;
+    }
+    const next = toggleChatPrefFlag('locked', uid, chat.id);
+    toast(next ? 'Chat hidden in Locked Vault' : 'Chat unlocked');
+    closeModal();
+  });
+  document.getElementById('thr-act-export')?.addEventListener('click', () => {
+    exportChatHistoryFile(chat, getMessages());
+    closeModal();
+  });
+}
+
+function openMessageActionsModal(
+  chat: ChatRecord,
+  msg: ChatMessageRecord,
+  cbs: { onReply: (ref: QuotedMessageRef) => void; onChanged: () => void }
+): void {
+  const uid = currentUser?.uid;
+  if (!uid) return;
+  const starredSet = getMsgFlagSet('starred', uid, chat.id);
+  const isStarred = starredSet.has(msg.id);
+  const activeReactions = new Set(getMsgReactionsMap(uid, chat.id)[msg.id] ?? []);
+  const cleanCopyText = parseQuotedMessageText(msg.text || '').body || msg.text || '';
+
+  openModal(`
+    <h2>Message Actions</h2>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:6px">@${escapeHtml(msg.senderUsername)} · ${escapeHtml(formatTime(msg.createdAt))}</p>
+    <div class="chat-reaction-strip">
+      ${CHAT_REACTION_EMOJIS.map(
+        (em) =>
+          `<button type="button" class="chat-reaction-pick ${activeReactions.has(em) ? 'active' : ''}" data-pick-react="${escapeHtml(em)}" aria-label="React with ${escapeHtml(em)}">${em}</button>`
+      ).join('')}
+    </div>
+    <div class="chat-action-list">
+      <button type="button" class="chat-action-item" id="msg-act-reply"><span>Reply with quote</span><span>↩</span></button>
+      <button type="button" class="chat-action-item" id="msg-act-forward"><span>Forward to another chat</span><span>↪</span></button>
+      <button type="button" class="chat-action-item" id="msg-act-star"><span>${isStarred ? 'Remove star' : 'Star message'}</span><span>${isStarred ? '★' : '☆'}</span></button>
+      ${cleanCopyText.trim() ? `<button type="button" class="chat-action-item" id="msg-act-copy"><span>Copy text</span><span>Copy</span></button>` : ''}
+      ${isValidMediaImageUrl(msg.imageDataUrl) ? `<a class="chat-action-item" style="text-decoration:none" href="${escapeHtml(msg.imageDataUrl!)}" download="bitacorner-photo-${escapeHtml(msg.id)}.jpg"><span>Save photo</span><span>↓</span></a>` : ''}
+      <button type="button" class="chat-action-item danger" id="msg-act-hide"><span>Delete for me (recoverable)</span><span>Hide</span></button>
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn" id="msg-act-close">Close</button>
+    </div>
+  `);
+
+  document.getElementById('msg-act-close')?.addEventListener('click', closeModal);
+  document.querySelectorAll<HTMLButtonElement>('[data-pick-react]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const em = btn.dataset.pickReact;
+      if (!em) return;
+      toggleMsgReaction(uid, chat.id, msg.id, em);
+      closeModal();
+      cbs.onChanged();
+    });
+  });
+  document.getElementById('msg-act-reply')?.addEventListener('click', () => {
+    closeModal();
+    cbs.onReply({
+      senderUsername: msg.senderUsername,
+      text: cleanCopyText || (msg.imageDataUrl ? 'Photo' : msg.audioDataUrl ? 'Voice note' : 'Message'),
+    });
+  });
+  document.getElementById('msg-act-forward')?.addEventListener('click', () => {
+    openForwardMessageModal(msg);
+  });
+  document.getElementById('msg-act-star')?.addEventListener('click', () => {
+    const next = getMsgFlagSet('starred', uid, chat.id);
+    if (next.has(msg.id)) {
+      next.delete(msg.id);
+      toast('Star removed');
+    } else {
+      next.add(msg.id);
+      toast('Message starred');
+    }
+    setMsgFlagSet('starred', uid, chat.id, next);
+    closeModal();
+    cbs.onChanged();
+  });
+  document.getElementById('msg-act-copy')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(cleanCopyText);
+      toast('Message copied');
+    } catch {
+      toast('Unable to copy message');
+    }
+    closeModal();
+  });
+  document.getElementById('msg-act-hide')?.addEventListener('click', () => {
+    const hidden = getMsgFlagSet('hidden', uid, chat.id);
+    hidden.add(msg.id);
+    setMsgFlagSet('hidden', uid, chat.id, hidden);
+    toast('Hidden from your view (restore in ⋯ menu)');
+    closeModal();
+    cbs.onChanged();
+  });
+}
+
+function openForwardMessageModal(msg: ChatMessageRecord): void {
+  const candidates = chatsList;
+  const rows = candidates
+    .map(
+      (c) =>
+        `<button type="button" class="chat-action-item" data-fwd-chat-id="${escapeHtml(c.id)}"><span>${escapeHtml(getChatDisplayTitle(c))}</span><span class="chat-meta-text">${c.isGroup ? 'Group' : 'Private'}</span></button>`
+    )
+    .join('');
+  openModal(`
+    <h2>Forward Message</h2>
+    <p>Choose a conversation to send this message to.</p>
+    <div class="chat-action-list" style="max-height:280px;overflow:auto">
+      ${rows || `<div class="empty" style="padding:18px"><p>No conversations available.</p></div>`}
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn" id="fwd-cancel-btn">Cancel</button>
+    </div>
+  `);
+  document.getElementById('fwd-cancel-btn')?.addEventListener('click', closeModal);
+  document.querySelectorAll<HTMLButtonElement>('[data-fwd-chat-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!publicProfile) return;
+      const target = chatsList.find((c) => c.id === btn.dataset.fwdChatId);
+      if (!target) return;
+      btn.disabled = true;
+      const rawBody = parseQuotedMessageText(msg.text || '').body || msg.text || '';
+      const formatted = rawBody
+        ? formatForwardedMessageText(`@${msg.senderUsername}`, rawBody)
+        : msg.imageDataUrl
+        ? `↪ Forwarded from @${msg.senderUsername}:\nPhoto`
+        : msg.audioDataUrl
+        ? `↪ Forwarded from @${msg.senderUsername}:\nVoice note`
+        : '';
+      try {
+        await sendChatMessage(
+          target,
+          publicProfile,
+          formatted,
+          isValidMediaImageUrl(msg.imageDataUrl) ? msg.imageDataUrl : null,
+          isValidMediaAudioUrl(msg.audioDataUrl) ? msg.audioDataUrl : null,
+          msg.audioDurationSec ?? null
+        );
+        closeModal();
+        toast(`Forwarded to ${getChatDisplayTitle(target)}`);
+      } catch {
+        btn.disabled = false;
+        toast('Could not forward message');
+      }
+    });
+  });
+}
+
+function openStarredMessagesModal(
+  chat: ChatRecord,
+  allMessages: ChatMessageRecord[],
+  onChanged: () => void
+): void {
+  const uid = currentUser?.uid;
+  if (!uid) return;
+  const starredSet = getMsgFlagSet('starred', uid, chat.id);
+  const starred = allMessages.filter((m) => starredSet.has(m.id));
+  openModal(`
+    <h2>Starred Messages</h2>
+    <p>${escapeHtml(getChatDisplayTitle(chat))}</p>
+    <div class="chat-action-list" style="max-height:320px;overflow:auto">
+      ${
+        starred.length
+          ? starred
+              .map(
+                (m) => `<div class="chat-queue-item">
+                  <div class="chat-queue-meta"><span>@${escapeHtml(m.senderUsername)} · ${escapeHtml(formatTime(m.createdAt))}</span><button type="button" class="btn btn-compact" data-unstar-msg="${escapeHtml(m.id)}">Unstar</button></div>
+                  <div style="font-size:13px">${escapeHtml(parseQuotedMessageText(m.text || '').body || (m.imageDataUrl ? '[Photo]' : '[Voice note]'))}</div>
+                </div>`
+              )
+              .join('')
+          : `<div class="empty" style="padding:18px"><p>No starred messages in this chat yet.</p></div>`
+      }
+    </div>
+    <div style="margin-top:12px"><button type="button" class="btn" id="starred-close-btn">Close</button></div>
+  `);
+  document.getElementById('starred-close-btn')?.addEventListener('click', closeModal);
+  document.querySelectorAll<HTMLButtonElement>('[data-unstar-msg]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.unstarMsg;
+      if (!id) return;
+      starredSet.delete(id);
+      setMsgFlagSet('starred', uid, chat.id, starredSet);
+      onChanged();
+      openStarredMessagesModal(chat, allMessages, onChanged);
+    });
+  });
+}
+
+function openHiddenMessagesModal(
+  chat: ChatRecord,
+  allMessages: ChatMessageRecord[],
+  onChanged: () => void
+): void {
+  const uid = currentUser?.uid;
+  if (!uid) return;
+  const hiddenSet = getMsgFlagSet('hidden', uid, chat.id);
+  const hidden = allMessages.filter((m) => hiddenSet.has(m.id));
+  openModal(`
+    <h2>Hidden / Deleted Vault</h2>
+    <p>Messages deleted locally can be restored anytime.</p>
+    <div class="chat-action-list" style="max-height:320px;overflow:auto">
+      ${
+        hidden.length
+          ? hidden
+              .map(
+                (m) => `<div class="chat-queue-item">
+                  <div class="chat-queue-meta"><span>@${escapeHtml(m.senderUsername)} · ${escapeHtml(formatTime(m.createdAt))}</span><button type="button" class="btn btn-compact primary" data-restore-msg="${escapeHtml(m.id)}">Restore</button></div>
+                  <div style="font-size:13px">${escapeHtml(parseQuotedMessageText(m.text || '').body || (m.imageDataUrl ? '[Photo]' : '[Voice note]'))}</div>
+                </div>`
+              )
+              .join('')
+          : `<div class="empty" style="padding:18px"><p>No hidden messages here.</p></div>`
+      }
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px;justify-content:center">
+      ${hidden.length ? `<button type="button" class="btn" id="restore-all-hidden-btn">Restore All</button>` : ''}
+      <button type="button" class="btn" id="hidden-close-btn">Close</button>
+    </div>
+  `);
+  document.getElementById('hidden-close-btn')?.addEventListener('click', closeModal);
+  document.getElementById('restore-all-hidden-btn')?.addEventListener('click', () => {
+    setMsgFlagSet('hidden', uid, chat.id, new Set());
+    onChanged();
+    closeModal();
+    toast('All hidden messages restored');
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-restore-msg]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.restoreMsg;
+      if (!id) return;
+      hiddenSet.delete(id);
+      setMsgFlagSet('hidden', uid, chat.id, hiddenSet);
+      onChanged();
+      openHiddenMessagesModal(chat, allMessages, onChanged);
+    });
+  });
+}
+
+function openScheduleMessageModal(
+  preselectedChat: ChatRecord | null,
+  initialText: string,
+  onScheduled?: () => void
+): void {
+  const uid = currentUser?.uid;
+  if (!uid || !chatsList.length) {
+    toast('Open or create a conversation first');
+    return;
+  }
+  const options = chatsList
+    .map(
+      (c) =>
+        `<option value="${escapeHtml(c.id)}" ${preselectedChat?.id === c.id ? 'selected' : ''}>${escapeHtml(getChatDisplayTitle(c))}</option>`
+    )
+    .join('');
+  openModal(`
+    <h2>Schedule Message</h2>
+    <p>Automatically sends when due while Bitacorner is open.</p>
+    <form id="sched-msg-form">
+      <label class="chat-field-label" for="sched-chat-select">Conversation</label>
+      <select id="sched-chat-select" class="chat-modal-select">${options}</select>
+      <label class="chat-field-label" for="sched-text-input">Message</label>
+      <textarea id="sched-text-input" class="chat-modal-textarea" maxlength="${CHAT_MESSAGE_MAX}" placeholder="Write message to send later...">${escapeHtml(initialText)}</textarea>
+      <label class="chat-field-label" for="sched-delay-select">Send after</label>
+      <select id="sched-delay-select" class="chat-modal-select">
+        <option value="30">30 seconds</option>
+        <option value="60" selected>1 minute</option>
+        <option value="300">5 minutes</option>
+        <option value="1800">30 minutes</option>
+        <option value="3600">1 hour</option>
+      </select>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:14px">
+        <button type="button" class="btn" id="sched-cancel-btn">Cancel</button>
+        <button type="submit" class="btn primary">Schedule</button>
+      </div>
+    </form>
+  `);
+  document.getElementById('sched-cancel-btn')?.addEventListener('click', closeModal);
+  document.getElementById('sched-msg-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const chatId = (document.getElementById('sched-chat-select') as HTMLSelectElement | null)?.value || '';
+    const text = (document.getElementById('sched-text-input') as HTMLTextAreaElement | null)?.value.trim() || '';
+    const delaySec = Number((document.getElementById('sched-delay-select') as HTMLSelectElement | null)?.value || '60');
+    const target = chatsList.find((c) => c.id === chatId);
+    if (!target || !text) {
+      toast('Choose a chat and enter a message');
+      return;
+    }
+    const queue = getScheduledMessagesQueue(uid);
+    const nowMs = Date.now();
+    queue.push({
+      id: `sched-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      chatId: target.id,
+      chatTitle: getChatDisplayTitle(target),
+      text,
+      sendAtMs: nowMs + Math.max(10, delaySec) * 1000,
+      createdAtMs: nowMs,
+    });
+    saveScheduledMessagesQueue(uid, queue);
+    onScheduled?.();
+    closeModal();
+    lastInboxRenderSignature = '';
+    if (activeTab === 'Chat' && !activeChat) void renderMessages(searchInputEl.value, true);
+    toast(`Scheduled for ${getChatDisplayTitle(target)}`);
+  });
+}
+
+function openInboxPowerToolsModal(tab: 'scheduled' | 'autoreply' | 'broadcast'): void {
+  const uid = currentUser?.uid;
+  if (!uid) {
+    toast('Sign in with Google to use Inbox Power Tools');
+    return;
+  }
+  const nowMs = Date.now();
+  const pending = getPendingScheduledMessages(getScheduledMessagesQueue(uid), nowMs);
+  const rule = getAutoReplyRule(uid);
+
+  const bodyHtml =
+    tab === 'scheduled'
+      ? `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <span class="chat-meta-text">${pending.length} queued</span>
+          <button type="button" class="btn btn-compact primary" id="tools-add-sched">+ New Scheduled</button>
+        </div>
+        <div class="chat-action-list" style="max-height:260px;overflow:auto">
+          ${
+            pending.length
+              ? pending
+                  .map(
+                    (item) => `<div class="chat-queue-item">
+                      <div class="chat-queue-meta"><span>${escapeHtml(item.chatTitle)} · ${escapeHtml(formatScheduleCountdown(item.sendAtMs, nowMs))}</span>
+                        <span style="display:flex;gap:6px">
+                          <button type="button" class="btn btn-compact" data-sched-send-now="${escapeHtml(item.id)}">Send</button>
+                          <button type="button" class="btn btn-compact" data-sched-del="${escapeHtml(item.id)}">Cancel</button>
+                        </span>
+                      </div>
+                      <div style="font-size:13px">${escapeHtml(item.text)}</div>
+                    </div>`
+                  )
+                  .join('')
+              : `<div class="empty" style="padding:18px"><p>No scheduled messages yet.</p></div>`
+          }
+        </div>`
+      : tab === 'autoreply'
+      ? `
+        <form id="tools-ar-form">
+          <label class="chat-broadcast-check" style="margin-bottom:8px">
+            <input type="checkbox" id="tools-ar-enabled" ${rule.enabled ? 'checked' : ''}>
+            <span>Enable Auto-Reply while app is open</span>
+          </label>
+          <label class="chat-field-label" for="tools-ar-scope">Reply to</label>
+          <select id="tools-ar-scope" class="chat-modal-select">
+            <option value="direct" ${rule.scope === 'direct' ? 'selected' : ''}>Private 1-on-1 chats only</option>
+            <option value="all" ${rule.scope === 'all' ? 'selected' : ''}>All chats including groups</option>
+          </select>
+          <label class="chat-field-label" for="tools-ar-msg">Away message</label>
+          <textarea id="tools-ar-msg" class="chat-modal-textarea" maxlength="${CHAT_MESSAGE_MAX}">${escapeHtml(rule.message)}</textarea>
+          <div style="margin-top:12px">
+            <button type="submit" class="btn primary">Save Auto-Reply</button>
+          </div>
+        </form>`
+      : `
+        <form id="tools-bc-form">
+          <label class="chat-field-label" for="tools-bc-msg">Message to broadcast</label>
+          <textarea id="tools-bc-msg" class="chat-modal-textarea" maxlength="${CHAT_MESSAGE_MAX}" placeholder="Write one message to send to multiple chats..."></textarea>
+          <div class="chat-field-label">Select recipients</div>
+          <div class="chat-action-list" style="max-height:190px;overflow:auto">
+            ${
+              chatsList.length
+                ? chatsList
+                    .map(
+                      (c) => `<label class="chat-broadcast-check"><input type="checkbox" name="bc-chat" value="${escapeHtml(c.id)}"><span>${escapeHtml(getChatDisplayTitle(c))}</span></label>`
+                    )
+                    .join('')
+                : `<div class="empty" style="padding:14px"><p>No chats available.</p></div>`
+            }
+          </div>
+          <div style="margin-top:12px">
+            <button type="submit" class="btn primary" id="tools-bc-submit">Send Broadcast</button>
+          </div>
+        </form>`;
+
+  openModal(`
+    <h2>Inbox Power Tools</h2>
+    <div class="chat-tools-tabs">
+      <button type="button" class="${tab === 'scheduled' ? 'active' : ''}" data-tools-tab="scheduled">Scheduled</button>
+      <button type="button" class="${tab === 'autoreply' ? 'active' : ''}" data-tools-tab="autoreply">Auto-Reply</button>
+      <button type="button" class="${tab === 'broadcast' ? 'active' : ''}" data-tools-tab="broadcast">Broadcast</button>
+    </div>
+    ${bodyHtml}
+    <div style="margin-top:14px">
+      <button type="button" class="btn" id="tools-close-btn">Close</button>
+    </div>
+  `);
+
+  document.getElementById('tools-close-btn')?.addEventListener('click', closeModal);
+  document.querySelectorAll<HTMLButtonElement>('[data-tools-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.toolsTab as 'scheduled' | 'autoreply' | 'broadcast';
+      if (next) openInboxPowerToolsModal(next);
+    });
+  });
+
+  document.getElementById('tools-add-sched')?.addEventListener('click', () => {
+    openScheduleMessageModal(null, '');
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-sched-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.schedDel;
+      const next = getScheduledMessagesQueue(uid).filter((i) => i.id !== id);
+      saveScheduledMessagesQueue(uid, next);
+      toast('Scheduled message cancelled');
+      openInboxPowerToolsModal('scheduled');
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-sched-send-now]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!publicProfile) return;
+      const id = btn.dataset.schedSendNow;
+      const queue = getScheduledMessagesQueue(uid);
+      const item = queue.find((i) => i.id === id);
+      const target = item ? chatsList.find((c) => c.id === item.chatId) : null;
+      if (!item || !target) return;
+      btn.disabled = true;
+      try {
+        await sendChatMessage(target, publicProfile, item.text);
+        saveScheduledMessagesQueue(uid, queue.filter((i) => i.id !== id));
+        toast(`Sent to ${item.chatTitle}`);
+        openInboxPowerToolsModal('scheduled');
+      } catch {
+        btn.disabled = false;
+        toast('Could not send right now');
+      }
+    });
+  });
+
+  document.getElementById('tools-ar-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const enabled = Boolean((document.getElementById('tools-ar-enabled') as HTMLInputElement | null)?.checked);
+    const scope = ((document.getElementById('tools-ar-scope') as HTMLSelectElement | null)?.value === 'all' ? 'all' : 'direct') as 'direct' | 'all';
+    const message = (document.getElementById('tools-ar-msg') as HTMLTextAreaElement | null)?.value.trim() || DEFAULT_AUTO_REPLY_MESSAGE;
+    saveAutoReplyRule(uid, {
+      enabled,
+      scope,
+      message,
+      enabledAtMs: Date.now(),
+    });
+    lastInboxRenderSignature = '';
+    if (activeTab === 'Chat' && !activeChat) void renderMessages(searchInputEl.value, true);
+    toast(enabled ? 'Auto-Reply enabled' : 'Auto-Reply turned off');
+    closeModal();
+  });
+
+  document.getElementById('tools-bc-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!publicProfile) return;
+    const text = (document.getElementById('tools-bc-msg') as HTMLTextAreaElement | null)?.value.trim() || '';
+    const selectedIds = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="bc-chat"]:checked')).map((el) => el.value);
+    if (!text || !selectedIds.length) {
+      toast('Enter a message and pick at least one chat');
+      return;
+    }
+    const submitBtn = document.getElementById('tools-bc-submit') as HTMLButtonElement | null;
+    if (submitBtn) submitBtn.disabled = true;
+    let sent = 0;
+    for (const chatId of selectedIds) {
+      const target = chatsList.find((c) => c.id === chatId);
+      if (!target) continue;
+      try {
+        await sendChatMessage(target, publicProfile, text);
+        target.lastMessage = text.slice(0, REQUEST_MESSAGE_MAX);
+        sent += 1;
+      } catch {
+        // Continue sending to remaining chats
+      }
+    }
+    lastInboxRenderSignature = '';
+    if (activeTab === 'Chat' && !activeChat) void renderMessages(searchInputEl.value, true);
+    closeModal();
+    toast(sent > 0 ? `Broadcast sent to ${sent} chat${sent === 1 ? '' : 's'}` : 'Broadcast failed');
   });
 }
 
@@ -7708,19 +9165,11 @@ async function showTab(tab: TabName): Promise<void> {
     reqsVisitPrevSec = reqsSeenSec;
   }
   activeTab = tab;
-  syncTabHighlight(tab);
+  syncActiveTabChrome(tab);
   renderTopbar();
 
-  const hideSearch = tab === 'Wallet' || tab === 'Requests' || tab === 'Account' || tab === '';
-  searchWrapEl.style.display = hideSearch ? 'none' : '';
   searchInputEl.value = '';
   hideSearchSuggestionsDropdown();
-  searchInputEl.placeholder =
-    tab === 'Search'
-      ? t('searchPeople')
-      : tab === 'Chat'
-      ? t('searchChats')
-      : `Search ${tab.toLowerCase()}`;
 
   await renderCurrentView();
 }
@@ -7729,6 +9178,7 @@ function runOneSecondLiveTick(): void {
   if (document.visibilityState !== 'visible' || !currentUser) return;
   autoReloadTickCount += 1;
   maybeTouchPresence(false);
+  void processDueScheduledMessages();
 
   if (pointerDownActive || Date.now() - lastPointerUpMs < 400 || Date.now() < scrollActivityUntilMs) {
     return;
@@ -7908,6 +9358,7 @@ document.getElementById('login-direct-btn')?.addEventListener('click', () => {
 document.getElementById('login-skip-btn')?.addEventListener('click', () => {
   skippedLoginOnce = true;
   loginScreenEl.classList.add('hidden');
+  syncActiveTabChrome(activeTab);
 });
 document.getElementById('landing-nav-signin')?.addEventListener('click', () => {
   void handleGoogleLogin();
@@ -7918,10 +9369,12 @@ document.getElementById('landing-bottom-signin')?.addEventListener('click', () =
 document.getElementById('landing-bento-preview')?.addEventListener('click', () => {
   skippedLoginOnce = true;
   loginScreenEl.classList.add('hidden');
+  syncActiveTabChrome(activeTab);
 });
 document.getElementById('landing-bottom-preview')?.addEventListener('click', () => {
   skippedLoginOnce = true;
   loginScreenEl.classList.add('hidden');
+  syncActiveTabChrome(activeTab);
 });
 document.getElementById('landing-install-btn')?.addEventListener('click', () => {
   openPwaInstallModal();
@@ -8002,8 +9455,9 @@ onPwaStateChange(() => {
 });
 applyLocalizedStaticChrome();
 void warmBackendHealth();
+syncActiveTabChrome(activeTab);
 renderTopbar();
-renderSearch();
+void renderCurrentView();
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -8070,7 +9524,7 @@ onAuthStateChanged(auth, async (user) => {
     if (getBrowserNotificationPermission() === 'granted') {
       void subscribeToBackgroundPush();
     }
-    syncTabHighlight(activeTab);
+    syncActiveTabChrome(activeTab);
     renderTopbar();
     await renderCurrentView();
     const openedInvite = await handlePendingInviteIfNeeded();
@@ -8132,6 +9586,7 @@ onAuthStateChanged(auth, async (user) => {
         toast('Signed in with Google');
       });
     }
+    syncActiveTabChrome(activeTab);
     renderTopbar();
     await renderCurrentView();
   }
