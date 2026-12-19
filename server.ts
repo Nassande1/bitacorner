@@ -60,6 +60,7 @@ import {
   uploadJsonBackupToWebhost,
   uploadVideoFileToWebhost,
 } from './server/webhostBackup.ts';
+import { buildZipFromDirectory } from './server/simpleZip.ts';
 import {
   VIDEO_CHUNK_SIZE,
   VIDEO_MAX_BYTES,
@@ -1196,6 +1197,34 @@ app.get(
     res.setHeader('Content-Disposition', 'attachment; filename="bitacorner-backup.php"');
     res.setHeader('Cache-Control', 'no-store');
     res.sendFile(phpPath);
+  }
+);
+
+app.get(
+  '/api/downloads/spaceship-site-zip',
+  requireFirebaseUser,
+  requireAdminUser,
+  (_req: AuthenticatedRequest, res) => {
+    const distDir = path.resolve('dist');
+    const distIndex = path.join(distDir, 'index.html');
+    if (!fs.existsSync(distIndex)) {
+      res.status(404).json({ error: 'Compiled dist/ folder not found. Run npm run build first.' });
+      return;
+    }
+    try {
+      const zipBuf = buildZipFromDirectory(distDir, {
+        excludePrefixes: ['assets/aistudio'],
+      });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="bitacorner-public_html.zip"');
+      res.setHeader('Content-Length', String(zipBuf.length));
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(zipBuf);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not package built site ZIP.',
+      });
+    }
   }
 );
 

@@ -17,6 +17,7 @@ import {
   connectGoogleDrive,
   disconnectGoogleDrive,
   downloadSpaceshipBackupPhp,
+  downloadSpaceshipSiteZip,
   getGoogleDriveStatus,
   getWebhostBackupStatus,
   runWebhostBackup,
@@ -8124,6 +8125,7 @@ async function renderGoogleDrivePanel(): Promise<void> {
         </div>
         <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn" id="webhost-backup-test-btn">Test Spaceship Storage</button>
+          <button class="btn" id="webhost-backup-download-site-btn">Download Built Site (ZIP)</button>
           <button class="btn" id="webhost-backup-download-php-btn">Download PHP Receiver</button>
           <button class="btn primary" id="webhost-backup-run-btn">Back Up to Spaceship</button>
         </div>
@@ -8462,6 +8464,16 @@ async function renderGoogleDrivePanel(): Promise<void> {
       if (whStatusBox) {
         whStatusBox.textContent = err instanceof Error ? err.message : 'Could not check Spaceship backup storage.';
       }
+    }
+  });
+
+  document.getElementById('webhost-backup-download-site-btn')?.addEventListener('click', async () => {
+    try {
+      toast('Building site ZIP...');
+      await downloadSpaceshipSiteZip();
+      toast('Downloaded bitacorner-public_html.zip — extract inside public_html');
+    } catch (err) {
+      showDriveFeedback(err instanceof Error ? err.message : 'Could not download built site ZIP.');
     }
   });
 

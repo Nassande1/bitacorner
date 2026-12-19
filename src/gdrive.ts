@@ -547,3 +547,27 @@ export async function downloadSpaceshipBackupPhp(): Promise<void> {
   }, 1500);
 }
 
+export async function downloadSpaceshipSiteZip(): Promise<void> {
+  const token = await getRequiredIdToken();
+  const res = await fetch(apiUrl('/api/downloads/spaceship-site-zip'), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Could not download compiled site ZIP.');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'bitacorner-public_html.zip';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 1500);
+}
+
