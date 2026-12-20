@@ -131,3 +131,14 @@ export function sortLiveStreams<
     return (b.createdAt?.seconds ?? 0) - (a.createdAt?.seconds ?? 0);
   });
 }
+
+export function buildLiveStreamJoinUrl(origin: string, streamId: string): string {
+  const safeOrigin =
+    typeof origin === 'string' && /^https?:\/\/[^/\s]+$/i.test(origin.trim())
+      ? origin.trim().replace(/\/+$/, '')
+      : 'https://bitacorn.cfd';
+  const cleanId = streamId.trim();
+  if (!cleanId) return `${safeOrigin}/?tab=Timeline`;
+  return `${safeOrigin}/?live=${encodeURIComponent(cleanId)}`;
+}
+

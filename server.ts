@@ -74,8 +74,19 @@ import {
   isValidVideoId,
   resolveAllowedVideoMime,
   setVideoDriveFileId,
+  setVideoR2ObjectKey,
   writeVideoChunk,
 } from './server/videoStore.ts';
+import {
+  buildR2ObjectKey,
+  buildR2PublicUrl,
+  createPresignedR2PutUrl,
+  deleteObjectFromR2,
+  fetchObjectFromR2,
+  getR2Config,
+  resolveSafeR2Mime,
+  uploadFileToR2,
+} from './server/r2Storage.ts';
 import {
   getVapidPublicKey,
   removeUserPushSubscription,
@@ -1229,6 +1240,71 @@ app.get(
   }
 );
 
+// 6b. Cloudflare R2 Media Storage (bucket: bitacorner-media, folder: uploads)
+app.get('/api/r2/status', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const cfg = getR2Config();
+  res.json({
+    configured: cfg.configured,
+    bucketName: cfg.bucketName,
+    folderPrefix: cfg.folderPrefix,
+    publicUrlConfigured: Boolean(cfg.publicBaseUrl),
+    missing: cfg.missing,
+  });
+});
+
+app.post('/api/r2/presign-upload', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const cfg = getR2Config();
+  if (!cfg.configured) {
+    res.status(503).json({
+      error: `Cloudflare R2 is not configured yet (missing: ${cfg.missing.join(', ')})`,
+      bucketName: cfg.bucketName,
+      folderPrefix: cfg.folderPrefix,
+      missing: cfg.missing,
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    fileName?: unknown;
+    mimeType?: unknown;
+    totalBytes?: unknown;
+  };
+  const safeMime = resolveSafeR2Mime(body.mimeType);
+  if (!safeMime) {
+    res.status(400).json({ error: 'Unsupported media type. Allowed: video, image, or audio.' });
+    return;
+  }
+  const totalBytes = typeof body.totalBytes === 'number' ? Math.floor(body.totalBytes) : 0;
+  if (totalBytes < 0 || totalBytes > VIDEO_MAX_BYTES) {
+    res.status(400).json({ error: 'File size must not exceed 4 GB.' });
+    return;
+  }
+
+  const rawName = typeof body.fileName === 'string' && body.fileName.trim() ? body.fileName.trim() : 'media';
+  const uidPrefix = (req.firebaseUid || 'usr').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'usr';
+  const nonce = crypto.randomBytes(6).toString('hex');
+  const objectKey = buildR2ObjectKey(cfg.folderPrefix, `${uidPrefix}_${nonce}_${rawName}`, safeMime);
+
+  const presigned = createPresignedR2PutUrl({
+    config: cfg,
+    objectKey,
+    contentType: safeMime,
+  });
+
+  res.json({
+    ...presigned,
+    bucketName: cfg.bucketName,
+    folderPrefix: cfg.folderPrefix,
+    contentType: safeMime,
+  });
+});
+
 // 7. TikTok-max Video Upload (up to 4 GB & 60 minutes) with chunked upload + HTTP Range streaming
 app.post('/api/videos/init', requireFirebaseUser, async (req: AuthenticatedRequest, res) => {
   if (!hasAllowedBearerMutationOrigin(req)) {
@@ -1454,6 +1530,28 @@ app.post('/api/videos/complete/:uploadId', requireFirebaseUser, async (req: Auth
       }
     }
 
+    const r2Cfg = getR2Config();
+    let r2ObjectKey: string | undefined;
+    let r2PublicUrl: string | undefined;
+    if (r2Cfg.configured) {
+      try {
+        const videoFilePath = dataPathForVideo(meta.videoId);
+        const key = buildR2ObjectKey(r2Cfg.folderPrefix, `${meta.videoId}_${meta.fileName}`, meta.mimeType);
+        const uploadedR2 = await uploadFileToR2({
+          config: r2Cfg,
+          objectKey: key,
+          filePath: videoFilePath,
+          mimeType: meta.mimeType || 'video/mp4',
+          totalBytes: meta.totalBytes,
+        });
+        r2ObjectKey = uploadedR2.objectKey;
+        r2PublicUrl = uploadedR2.publicUrl || undefined;
+        setVideoR2ObjectKey(meta.videoId, r2ObjectKey);
+      } catch (r2Err) {
+        console.warn('[videoArchive] Non-fatal Cloudflare R2 upload failed:', r2Err);
+      }
+    }
+
     const webhostCfg = getWebhostBackupConfig();
     if (webhostCfg.configured) {
       const videoFilePath = dataPathForVideo(meta.videoId);
@@ -1475,6 +1573,8 @@ app.post('/api/videos/complete/:uploadId', requireFirebaseUser, async (req: Auth
       durationSec: meta.durationSec,
       mimeType: meta.mimeType,
       ...(driveFileId ? { driveFileId } : {}),
+      ...(r2ObjectKey ? { r2ObjectKey } : {}),
+      ...(r2PublicUrl ? { r2PublicUrl } : {}),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Could not finalize video';
@@ -1495,6 +1595,7 @@ app.delete('/api/videos/:videoId', requireFirebaseUser, (req: AuthenticatedReque
     return;
   }
 
+  const existingMeta = getVideoMetaById(videoId);
   const result = deleteVideoByOwner(videoId, req.firebaseUid!);
   if (result === 'forbidden') {
     res.status(403).json({ error: 'Only the video owner can delete this video' });
@@ -1503,6 +1604,13 @@ app.delete('/api/videos/:videoId', requireFirebaseUser, (req: AuthenticatedReque
   if (result === 'not_found') {
     res.status(404).json({ error: 'Video not found' });
     return;
+  }
+  const r2Cfg = getR2Config();
+  if (r2Cfg.configured && existingMeta?.r2ObjectKey) {
+    void deleteObjectFromR2({
+      config: r2Cfg,
+      objectKey: existingMeta.r2ObjectKey,
+    }).catch(() => undefined);
   }
   res.json({ ok: true });
 });
@@ -1549,6 +1657,33 @@ app.get('/api/videos/:videoId/info', async (req, res) => {
       }
     } catch {
       // Fall through to 404
+    }
+  }
+
+  const r2Cfg = getR2Config();
+  if (r2Cfg.configured && isValidVideoId(videoId)) {
+    const r2Key = meta?.r2ObjectKey || buildR2ObjectKey(r2Cfg.folderPrefix, `${videoId}.mp4`, 'video/mp4');
+    try {
+      const r2Res = await fetchObjectFromR2({
+        config: r2Cfg,
+        objectKey: r2Key,
+        method: 'HEAD',
+      });
+      if (r2Res) {
+        const sizeHeader = Number(r2Res.headers.get('content-length') || '0');
+        res.json({
+          videoId,
+          exists: true,
+          size: Number.isFinite(sizeHeader) && sizeHeader > 0 ? sizeHeader : meta?.totalBytes || 0,
+          mimeType: meta?.mimeType || r2Res.headers.get('content-type') || 'video/mp4',
+          durationSec: meta?.durationSec || 0,
+          source: 'r2',
+          ...(buildR2PublicUrl(r2Cfg, r2Key) ? { publicUrl: buildR2PublicUrl(r2Cfg, r2Key) } : {}),
+        });
+        return;
+      }
+    } catch {
+      // Fall through to Spaceship / 404
     }
   }
 
@@ -1652,6 +1787,48 @@ app.get('/api/videos/:videoId/stream', async (req, res) => {
   }
 
   if (!localFound) {
+    const r2Cfg = getR2Config();
+    if (r2Cfg.configured && isValidVideoId(videoId)) {
+      const r2Key = meta?.r2ObjectKey || buildR2ObjectKey(r2Cfg.folderPrefix, `${videoId}.mp4`, 'video/mp4');
+      try {
+        const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : undefined;
+        const r2Res = await fetchObjectFromR2({
+          config: r2Cfg,
+          objectKey: r2Key,
+          rangeHeader,
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        });
+        if (r2Res) {
+          res.status(r2Res.status);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Type', meta?.mimeType || r2Res.headers.get('content-type') || 'video/mp4');
+          res.setHeader('Content-Disposition', 'inline');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+          res.setHeader('Vary', 'Origin, Range');
+          const upstreamRange = r2Res.headers.get('content-range');
+          const upstreamLen = r2Res.headers.get('content-length');
+          if (upstreamRange) res.setHeader('Content-Range', upstreamRange);
+          if (upstreamLen) res.setHeader('Content-Length', upstreamLen);
+          if (req.method === 'HEAD' || !r2Res.body) {
+            res.end();
+            return;
+          }
+          const nodeStream = Readable.fromWeb(r2Res.body as unknown as NodeWebReadableStream<Uint8Array>);
+          nodeStream.on('error', () => {
+            if (!res.headersSent) res.status(500).end();
+            else res.end();
+          });
+          res.on('close', () => nodeStream.destroy());
+          nodeStream.pipe(res);
+          return;
+        }
+      } catch {
+        // Fall through to Spaceship / 404
+      }
+    }
+
     const webhostCfg = getWebhostBackupConfig();
     if (webhostCfg.configured && isValidVideoId(videoId)) {
       try {

@@ -161,6 +161,7 @@ import {
   createLiveStream,
   deleteLiveStream,
   deleteLiveStreamMessage,
+  fetchLiveStreamById,
   joinLiveStreamViewer,
   leaveLiveStreamViewer,
   sendLiveStreamMessage,
@@ -249,6 +250,7 @@ import {
   LIVE_STREAM_MSG_MAX,
   LIVE_STREAM_TITLE_MAX,
   LIVE_STREAM_URL_MAX,
+  buildLiveStreamJoinUrl,
   formatLiveElapsed,
   getLiveStreamStatusLabel,
   isValidLiveStreamHttpsUrl,
@@ -402,7 +404,7 @@ function resolveInitialRouteFromUrl(): {
       }
     }
 
-    if (params.has('post')) {
+    if (params.has('post') || params.has('live')) {
       resolvedTab = 'Timeline';
     }
 
@@ -472,6 +474,7 @@ let onboardingCategoryDismissed = false;
 const PENDING_INVITE_STORAGE_KEY = 'bitacorner_pending_invite';
 const PENDING_POST_STORAGE_KEY = 'bitacorner_pending_post';
 const PENDING_PROFILE_STORAGE_KEY = 'bitacorner_pending_profile';
+const PENDING_LIVE_STORAGE_KEY = 'bitacorner_pending_live';
 let pendingInviteId: string | null = readPendingParamFromUrlOrStorage(
   'invite',
   PENDING_INVITE_STORAGE_KEY,
@@ -480,6 +483,11 @@ let pendingInviteId: string | null = readPendingParamFromUrlOrStorage(
 let pendingPostId: string | null = readPendingParamFromUrlOrStorage(
   'post',
   PENDING_POST_STORAGE_KEY,
+  /^[a-zA-Z0-9_\-]{1,128}$/
+);
+let pendingLiveStreamId: string | null = readPendingParamFromUrlOrStorage(
+  'live',
+  PENDING_LIVE_STORAGE_KEY,
   /^[a-zA-Z0-9_\-]{1,128}$/
 );
 let pendingProfileUsername: string | null = readPendingParamFromUrlOrStorage(
@@ -523,9 +531,11 @@ function clearPendingInvite(): void {
 
 function clearPendingDeepLinks(): void {
   pendingPostId = null;
+  pendingLiveStreamId = null;
   pendingProfileUsername = null;
   try {
     window.sessionStorage.removeItem(PENDING_POST_STORAGE_KEY);
+    window.sessionStorage.removeItem(PENDING_LIVE_STORAGE_KEY);
     window.sessionStorage.removeItem(PENDING_PROFILE_STORAGE_KEY);
   } catch {
     // Ignore sessionStorage restrictions
@@ -560,6 +570,35 @@ async function shareOrCopyDeepLink(
 
 async function handlePendingDeepLinksIfNeeded(): Promise<boolean> {
   if (!currentUser || !publicProfile) return false;
+
+  if (pendingLiveStreamId) {
+    const targetLiveId = pendingLiveStreamId;
+    clearPendingDeepLinks();
+    activeFeedFilter = 'live';
+    if (activeTab !== 'Timeline') {
+      await showTab('Timeline');
+    } else {
+      await renderTimeline('', false);
+    }
+    let stream = liveStreamsList.find((s) => s.id === targetLiveId) ?? null;
+    if (!stream) {
+      try {
+        stream = await fetchLiveStreamById(targetLiveId);
+        if (stream && !liveStreamsList.some((s) => s.id === stream!.id)) {
+          liveStreamsList = sortLiveStreams([stream, ...liveStreamsList]);
+          renderTimelineListOnly(searchInputEl.value);
+        }
+      } catch {
+        stream = null;
+      }
+    }
+    if (stream) {
+      openLiveStreamRoomModal(stream.id);
+      return true;
+    }
+    toast('Live stream room not found or no longer available');
+    return false;
+  }
 
   if (pendingProfileUsername) {
     const targetUsername = pendingProfileUsername;
@@ -4518,6 +4557,7 @@ function renderLiveStreamCardHtml(stream: LiveStreamRecord): string {
       <div class="live-stream-footer">
         <span class="live-stream-host">Host: ${escapeHtml(stream.hostName)} <span class="handle-short">@${escapeHtml(stream.hostUsername)}</span></span>
         <div class="live-stream-actions">
+          <button type="button" class="btn" data-copy-live-link="${escapeHtml(stream.id)}">Copy Link</button>
           <button type="button" class="btn primary" data-open-live="${escapeHtml(stream.id)}">${stream.status === 'live' ? (isHost ? 'Open Studio' : 'Join Live') : stream.status === 'scheduled' ? 'Open Room' : 'View Chat'}</button>
         </div>
       </div>
@@ -4525,6 +4565,20 @@ function renderLiveStreamCardHtml(stream: LiveStreamRecord): string {
 }
 
 function bindLiveStreamCardActions(container: HTMLElement): void {
+  container.querySelectorAll<HTMLButtonElement>('[data-copy-live-link]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.copyLiveLink;
+      if (!id) return;
+      const stream = liveStreamsList.find((s) => s.id === id);
+      const url = buildLiveStreamJoinUrl(window.location.origin, id);
+      await shareOrCopyDeepLink(
+        url,
+        stream?.title || 'Bitacorner Live Stream',
+        `Join live on Bitacorner: ${stream?.title || 'Live room'}`,
+        'Live room link copied — send it to members to join'
+      );
+    });
+  });
   container.querySelectorAll<HTMLButtonElement>('[data-open-live]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.openLive;
@@ -4581,23 +4635,49 @@ function openGoLiveModal(): void {
       <label class="field-label" id="live-starts-wrap" hidden>Start Date &amp; Time
         <input id="live-starts-input" type="datetime-local" value="${defaultLocal}">
       </label>
-      <label class="field-label">Stream Link (optional HTTPS)
-        <input id="live-url-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" placeholder="https://youtube.com/live/... · Meet · Zoom · Twitch · .mp4">
-        <span style="font-size:11px;color:var(--muted);font-weight:400">YouTube Live embeds inside the room; Meet, Zoom, and Twitch open cleanly. Leave blank to use camera/screen preview + live Q&amp;A chat.</span>
+      <label class="field-label">Video Stream Link (optional HTTPS)
+        <div class="live-url-row">
+          <input id="live-url-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" placeholder="https://meet.google.com/... · YouTube Live · Zoom · .mp4">
+          <button type="button" class="btn" id="live-gen-meet-btn">Create Meet Link</button>
+        </div>
+        <span style="font-size:11px;color:var(--muted);font-weight:400">Bitacorner automatically generates a shareable member join link right after you click Go Live. Add a Meet/YouTube/Zoom link (or tap Create Meet Link) if you want live two-way video too.</span>
       </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
         <button type="button" class="btn" id="live-cancel-btn">Cancel</button>
-        <button type="submit" class="btn primary" id="live-create-btn">Go Live</button>
+        <button type="submit" class="btn primary" id="live-create-btn">Go Live &amp; Create Link</button>
       </div>
     </form>`);
 
   const statusSel = document.getElementById('live-status-input') as HTMLSelectElement | null;
   const startsWrap = document.getElementById('live-starts-wrap');
   const createBtn = document.getElementById('live-create-btn') as HTMLButtonElement | null;
+  const genMeetBtn = document.getElementById('live-gen-meet-btn') as HTMLButtonElement | null;
   statusSel?.addEventListener('change', () => {
     const isSched = statusSel.value === 'scheduled';
     if (startsWrap) startsWrap.hidden = !isSched;
-    if (createBtn) createBtn.textContent = isSched ? 'Schedule Stream' : 'Go Live';
+    if (createBtn) createBtn.textContent = isSched ? 'Schedule & Create Link' : 'Go Live & Create Link';
+  });
+  genMeetBtn?.addEventListener('click', async () => {
+    const urlInput = document.getElementById('live-url-input') as HTMLInputElement | null;
+    if (!urlInput) return;
+    genMeetBtn.disabled = true;
+    genMeetBtn.textContent = 'Creating…';
+    try {
+      if (!isWorkspaceConnected()) {
+        await connectWorkspaceWithGoogle();
+      }
+      const space = await createMeetSpace();
+      if (!space.meetingUri) {
+        throw new Error('Could not generate a Meet link');
+      }
+      urlInput.value = space.meetingUri;
+      toast('Google Meet link created and attached');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Connect Google Workspace to create a Meet link');
+    } finally {
+      genMeetBtn.disabled = false;
+      genMeetBtn.textContent = 'Create Meet Link';
+    }
   });
   document.getElementById('live-cancel-btn')?.addEventListener('click', closeModal);
 
@@ -4625,16 +4705,41 @@ function openGoLiveModal(): void {
 
     if (createBtn) createBtn.disabled = true;
     try {
+      const cleanTitle = titleEl.value.trim();
+      const cleanDesc = descEl.value.trim();
+      const cleanCat = catEl.value as LiveStreamCategory;
+      const cleanVis = visEl.value === 'followers' ? 'followers' : 'public';
       const streamId = await createLiveStream(host, {
-        title: titleEl.value,
-        description: descEl.value,
-        category: catEl.value as LiveStreamCategory,
+        title: cleanTitle,
+        description: cleanDesc,
+        category: cleanCat,
         streamUrl: rawUrl || undefined,
         startsAtIso: startsAtIso || undefined,
         status: statusVal,
-        visibility: visEl.value === 'followers' ? 'followers' : 'public',
+        visibility: cleanVis,
       });
-      toast(statusVal === 'live' ? 'Live room is now open' : 'Live stream scheduled');
+      if (!liveStreamsList.some((s) => s.id === streamId)) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        liveStreamsList = sortLiveStreams([
+          {
+            id: streamId,
+            hostUid: host.uid,
+            hostName: host.name,
+            hostUsername: host.username,
+            title: cleanTitle,
+            description: cleanDesc,
+            category: cleanCat,
+            streamUrl: rawUrl || undefined,
+            startsAtIso: startsAtIso || undefined,
+            status: statusVal,
+            visibility: cleanVis,
+            createdAt: { seconds: nowSec, nanoseconds: 0 } as LiveStreamRecord['createdAt'],
+            updatedAt: { seconds: nowSec, nanoseconds: 0 } as LiveStreamRecord['updatedAt'],
+          },
+          ...liveStreamsList,
+        ]);
+      }
+      toast(statusVal === 'live' ? 'Live room created — share the link below' : 'Live stream scheduled — share the link below');
       activeFeedFilter = 'live';
       renderTimelineListOnly(searchInputEl.value);
       openLiveStreamRoomModal(streamId);
@@ -4701,6 +4806,15 @@ function openLiveStreamRoomModal(streamId: string): void {
         <button type="button" class="icon-btn" id="live-room-close" aria-label="Leave live room">✕</button>
       </div>
 
+      <div class="live-invite-bar">
+        <span class="live-invite-label">${isHost ? 'Share this link so members can join directly' : 'Room Join Link'}</span>
+        <div class="live-invite-row">
+          <input type="text" class="live-invite-input" id="live-room-share-url" readonly value="${escapeHtml(buildLiveStreamJoinUrl(window.location.origin, stream.id))}" aria-label="Live stream join link">
+          <button type="button" class="btn primary" id="live-btn-copy-link">Copy Link</button>
+          <button type="button" class="btn" id="live-btn-share-link">Share</button>
+        </div>
+      </div>
+
       <div class="live-stage" id="live-stage">
         ${stageHtml}
         <video id="live-host-preview" class="live-stage-video" muted autoplay playsinline hidden></video>
@@ -4713,19 +4827,21 @@ function openLiveStreamRoomModal(streamId: string): void {
                <button type="button" class="btn" id="live-btn-screen">Share Screen</button>
                <button type="button" class="btn" id="live-btn-mute" hidden>Mute Mic</button>
                <button type="button" class="btn" id="live-btn-stop-media" hidden>Stop Preview</button>
-               <button type="button" class="btn" id="live-btn-link">Stream Link</button>
+               <button type="button" class="btn" id="live-btn-link">Video Link</button>
+               <button type="button" class="btn" id="live-btn-gen-meet">Create Meet Link</button>
                ${stream.status === 'scheduled' ? '<button type="button" class="btn primary" id="live-btn-start-now">Start Live</button>' : ''}
                ${stream.status !== 'ended' ? '<button type="button" class="btn live-end-btn" id="live-btn-end">End Stream</button>' : ''}
                <button type="button" class="more" id="live-btn-delete" style="color:#c93b3b;margin-left:auto">Delete</button>
              </div>
              <form id="live-link-editor" class="live-chat-form" hidden style="border:1px solid var(--line);border-radius:10px">
-               <input id="live-link-editor-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" value="${escapeHtml(stream.streamUrl || '')}" placeholder="https://youtube.com/live/... · Meet · Zoom · .mp4">
+               <input id="live-link-editor-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" value="${escapeHtml(stream.streamUrl || '')}" placeholder="https://meet.google.com/... · YouTube Live · Zoom · .mp4">
                <button type="submit" class="btn primary">Save</button>
              </form>`
-          : `<div class="live-viewer-bar">
-               <button type="button" class="btn" id="live-btn-copy-link">Copy Room Link</button>
-               ${parsed.kind !== 'none' ? `<a class="btn" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(parsed.label)}</a>` : ''}
-             </div>`
+          : parsed.kind !== 'none'
+            ? `<div class="live-viewer-bar">
+                 <a class="btn primary" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(parsed.label)} Video</a>
+               </div>`
+            : ''
       }
 
       ${stream.description ? `<p class="live-room-desc">${escapeHtml(stream.description)}</p>` : ''}
@@ -4812,14 +4928,21 @@ function openLiveStreamRoomModal(streamId: string): void {
     }
   });
 
+  const shareUrl = buildLiveStreamJoinUrl(window.location.origin, streamId);
+  document.getElementById('live-room-share-url')?.addEventListener('focus', (ev) => {
+    (ev.currentTarget as HTMLInputElement).select();
+  });
   document.getElementById('live-btn-copy-link')?.addEventListener('click', async () => {
-    const shareUrl = `${window.location.origin}/?tab=Timeline`;
-    try {
-      await navigator.clipboard.writeText(`${stream.title} — ${shareUrl}`);
-      toast('Room link copied');
-    } catch {
-      toast('Could not copy link');
-    }
+    const copied = await copyTextUniversal(shareUrl);
+    toast(copied ? 'Join link copied — send it to members to enter' : shareUrl);
+  });
+  document.getElementById('live-btn-share-link')?.addEventListener('click', async () => {
+    await shareOrCopyDeepLink(
+      shareUrl,
+      stream.title,
+      `Join my live stream on Bitacorner: ${stream.title}`,
+      'Join link copied — send it to members to enter'
+    );
   });
 
   if (isHost) {
@@ -4921,6 +5044,30 @@ function openLiveStreamRoomModal(streamId: string): void {
       linkEditorForm.hidden = !linkEditorForm.hidden;
       if (!linkEditorForm.hidden) {
         (document.getElementById('live-link-editor-input') as HTMLInputElement | null)?.focus();
+      }
+    });
+
+    const hostGenMeetBtn = document.getElementById('live-btn-gen-meet') as HTMLButtonElement | null;
+    hostGenMeetBtn?.addEventListener('click', async () => {
+      hostGenMeetBtn.disabled = true;
+      hostGenMeetBtn.textContent = 'Creating Meet…';
+      try {
+        if (!isWorkspaceConnected()) {
+          await connectWorkspaceWithGoogle();
+        }
+        const space = await createMeetSpace();
+        if (!space.meetingUri) {
+          throw new Error('Could not generate a Meet link');
+        }
+        await updateLiveStream(streamId, { streamUrl: space.meetingUri });
+        const refreshed = liveStreamsList.find((s) => s.id === streamId);
+        if (refreshed) refreshed.streamUrl = space.meetingUri;
+        toast('Google Meet link added to this live room');
+        openLiveStreamRoomModal(streamId);
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Connect Google Workspace to create a Meet link');
+        hostGenMeetBtn.disabled = false;
+        hostGenMeetBtn.textContent = 'Create Meet Link';
       }
     });
 
@@ -10564,6 +10711,9 @@ onAuthStateChanged(auth, async (user) => {
     applyLocalizedStaticChrome();
     if (!skippedLoginOnce) {
       loginScreenEl.classList.remove('hidden');
+      if (pendingLiveStreamId) {
+        toast('Sign in with Google to join the live stream');
+      }
       void triggerGoogleOneTap(() => {
         loginScreenEl.classList.add('hidden');
         closeModal();

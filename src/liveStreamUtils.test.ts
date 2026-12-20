@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildLiveStreamJoinUrl,
   extractYouTubeVideoId,
   formatLiveElapsed,
   isValidLiveStreamHttpsUrl,
@@ -46,3 +47,23 @@ test('formatLiveElapsed and sortLiveStreams format timer and prioritize live roo
   ]);
   assert.deepEqual(sorted.map((x) => x.id), ['l2', 'l1', 's1', 's2', 'e']);
 });
+
+test('buildLiveStreamJoinUrl creates direct member join URLs safely', () => {
+  assert.equal(
+    buildLiveStreamJoinUrl('https://muyimbwad3gmail.com.bitacorn.cfd', 'room_123'),
+    'https://muyimbwad3gmail.com.bitacorn.cfd/?live=room_123'
+  );
+  assert.equal(
+    buildLiveStreamJoinUrl('http://localhost:3000', 'abc def'),
+    'http://localhost:3000/?live=abc%20def'
+  );
+  assert.equal(
+    buildLiveStreamJoinUrl('invalid-origin', 'room_9'),
+    'https://bitacorn.cfd/?live=room_9'
+  );
+  assert.equal(
+    buildLiveStreamJoinUrl('https://bitacorn.cfd', '  '),
+    'https://bitacorn.cfd/?tab=Timeline'
+  );
+});
+

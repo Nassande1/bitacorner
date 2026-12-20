@@ -4946,6 +4946,68 @@ body {
   font-size: 12px;
 }
 
+.live-invite-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.live-invite-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.live-invite-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.live-invite-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  padding: 7px 10px;
+  outline: 0;
+}
+
+.live-invite-row .btn {
+  padding: 6px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.live-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.live-url-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.live-url-row .btn {
+  padding: 8px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .live-end-btn {
   color: #b4232c;
   border-color: #eab3b7;

@@ -2837,6 +2837,22 @@ export function subscribeMyLiveStreams(
   );
 }
 
+export async function fetchLiveStreamById(streamId: string): Promise<LiveStreamRecord | null> {
+  const cleanId = streamId.trim();
+  if (!cleanId) return null;
+  const path = `liveStreams/${cleanId}`;
+  try {
+    const snap = await getDoc(doc(db, 'liveStreams', cleanId));
+    if (!snap.exists()) return null;
+    return {
+      id: snap.id,
+      ...(snap.data({ serverTimestamps: 'estimate' }) as Omit<LiveStreamRecord, 'id'>),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 export async function createLiveStream(
   host: PublicProfile,
   input: {
