@@ -4749,6 +4749,358 @@ body {
   }
 }
 
+.live-go-btn {
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #b4232c;
+  border-color: #f0b8bc;
+  background: #fff5f5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.live-go-btn:hover {
+  background: #ffe8ea;
+}
+
+.live-stream-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  padding: 15px 16px;
+  margin-bottom: 12px;
+}
+
+.live-stream-card.is-live {
+  border-color: #eab3b7;
+  background: linear-gradient(180deg, #fffafa 0%, #fff 48%);
+}
+
+.live-stream-card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.live-stream-state-text {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.live-stream-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #8a9790;
+  flex: none;
+}
+
+.live-stream-dot.is-live {
+  background: #dc2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18);
+  animation: live-dot-pulse-soft 1.8s ease-out infinite;
+}
+
+.live-stream-dot.is-scheduled {
+  background: #12b981;
+}
+
+@keyframes live-dot-pulse-soft {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(220, 38, 38, 0);
+  }
+}
+
+.live-stream-meta {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.live-stream-title {
+  margin: 0 0 4px;
+  font-size: 16px;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.live-stream-desc {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.live-stream-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.live-stream-host {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.live-room-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.live-room-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.live-room-title {
+  margin: 4px 0 2px;
+  font-size: 18px;
+  line-height: 1.25;
+}
+
+.live-room-host {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.live-room-elapsed {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  color: #b4232c;
+}
+
+.live-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0f1714;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.live-stage-embed,
+.live-stage-video {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  object-fit: cover;
+  background: #0f1714;
+}
+
+.live-stage-placeholder {
+  padding: 20px;
+  text-align: center;
+  color: #e6f1ec;
+  max-width: 440px;
+}
+
+.live-stage-title {
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.live-stage-placeholder p {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #b9cbc3;
+}
+
+.live-studio-controls,
+.live-viewer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.live-studio-controls .btn,
+.live-viewer-bar .btn {
+  padding: 6px 11px;
+  font-size: 12px;
+}
+
+.live-end-btn {
+  color: #b4232c;
+  border-color: #eab3b7;
+}
+
+.live-room-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.live-chat-panel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-soft);
+}
+
+.live-chat-head {
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  background: #fff;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.live-chat-count {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.live-chat-list {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.live-chat-empty {
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 18px 8px;
+}
+
+.live-chat-msg {
+  background: #fff;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.live-chat-msg.is-question {
+  border-color: #93dfc1;
+  background: #f2fbf7;
+}
+
+.live-chat-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
+.live-q-tag {
+  color: #087c58;
+}
+
+.live-chat-del {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.live-chat-msg-text {
+  font-size: 13px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.live-chat-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #fff;
+  border-top: 1px solid var(--line-soft);
+}
+
+.live-chat-form input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+}
+
+.live-q-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0b6e4f;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.field-label input,
+.field-label select,
+.field-label textarea {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  background: #fff;
+  color: var(--ink);
+}
+
+@media (max-width: 420px) {
+  .live-chat-form {
+    flex-wrap: wrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

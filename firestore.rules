@@ -339,6 +339,54 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: LiveStream (/liveStreams/{streamId})
+    function isValidLiveStream(data) {
+      return data.keys().hasAll(['hostUid', 'hostName', 'hostUsername', 'title', 'description', 'category', 'status', 'visibility', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['hostUid', 'hostName', 'hostUsername', 'title', 'description', 'category', 'streamUrl', 'startsAtIso', 'status', 'visibility', 'createdAt', 'updatedAt'])
+        && isValidId(data.hostUid)
+        && data.hostUid == request.auth.uid
+        && isValidDisplayName(data.hostName)
+        && isValidUsername(data.hostUsername)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 80
+        && data.description is string && data.description.size() <= 300
+        && data.category is string && data.category in ['Students & Study', 'Lecture / Class', 'Workshop / Tutorial', 'Tech & Coding', 'Community Q&A', 'Creator Live', 'Business & Pitch', 'Health & Wellness', 'General']
+        && (!('streamUrl' in data) || (data.streamUrl is string && data.streamUrl.size() <= 512 && (data.streamUrl.size() == 0 || data.streamUrl.matches('^https://.+$'))))
+        && (!('startsAtIso' in data) || (data.startsAtIso is string && data.startsAtIso.size() <= 40))
+        && data.status is string && data.status in ['live', 'scheduled', 'ended']
+        && data.visibility is string && data.visibility in ['public', 'followers']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: LiveStreamMessage (/liveStreams/{streamId}/messages/{messageId})
+    function isValidLiveStreamMessage(data, streamId) {
+      return data.keys().hasAll(['streamId', 'authorUid', 'authorName', 'authorUsername', 'text', 'kind', 'createdAt'])
+        && data.keys().hasOnly(['streamId', 'authorUid', 'authorName', 'authorUsername', 'text', 'kind', 'createdAt'])
+        && isValidId(data.streamId)
+        && data.streamId == streamId
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && isValidDisplayName(data.authorName)
+        && isValidUsername(data.authorUsername)
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 300
+        && data.kind is string && data.kind in ['chat', 'question']
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: LiveStreamViewer (/liveStreams/{streamId}/viewers/{userId})
+    function isValidLiveStreamViewer(data, streamId, userId) {
+      return data.keys().hasAll(['streamId', 'uid', 'name', 'username', 'joinedAt'])
+        && data.keys().hasOnly(['streamId', 'uid', 'name', 'username', 'joinedAt'])
+        && isValidId(data.streamId)
+        && data.streamId == streamId
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidDisplayName(data.name)
+        && isValidUsername(data.username)
+        && data.joinedAt is timestamp;
+    }
+
     // Validation Blueprint: Announcement (/announcements/{announcementId})
     function isValidAnnouncement(data) {
       return data.keys().hasAll(['title', 'body', 'authorUid', 'active', 'createdAt'])
@@ -966,6 +1014,96 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['connected', 'accountEmail', 'accountName', 'includeProfileAndSettings', 'includePosts', 'includeVideos', 'connectedAtIso', 'lastBackupAtIso', 'lastBackupFileName', 'lastPostsBackedUp', 'lastVideosBackedUp', 'updatedAt']);
       allow delete: if false;
+    }
+
+    // /liveStreams/{streamId}: Live Classes, Study Groups & Creator Broadcasts
+    match /liveStreams/{streamId} {
+      allow get: if isSignedIn() && isValidId(streamId) && resource != null && (
+        existing().visibility == 'public'
+        || existing().hostUid == request.auth.uid
+        || (
+          existing().visibility == 'followers'
+          && exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + existing().hostUid))
+        )
+      );
+      allow list: if isSignedIn() && (
+        resource.data.visibility == 'public'
+        || resource.data.hostUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(streamId)
+        && isValidLiveStream(incoming())
+        && incoming().status in ['live', 'scheduled']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(streamId)
+        && existing().hostUid == request.auth.uid
+        && isValidLiveStream(incoming())
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'streamUrl', 'startsAtIso', 'status', 'visibility', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(streamId) && resource != null && existing().hostUid == request.auth.uid;
+
+      function canReadLiveStream() {
+        return isSignedIn()
+          && exists(/databases/$(database)/documents/liveStreams/$(streamId))
+          && (
+            get(/databases/$(database)/documents/liveStreams/$(streamId)).data.visibility == 'public'
+            || get(/databases/$(database)/documents/liveStreams/$(streamId)).data.hostUid == request.auth.uid
+            || (
+              get(/databases/$(database)/documents/liveStreams/$(streamId)).data.visibility == 'followers'
+              && exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + get(/databases/$(database)/documents/liveStreams/$(streamId)).data.hostUid))
+            )
+          );
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(streamId) && isValidId(messageId) && canReadLiveStream();
+        allow list: if isValidId(streamId) && canReadLiveStream();
+        allow create: if isVerifiedUser()
+          && isValidId(streamId)
+          && isValidId(messageId)
+          && canReadLiveStream()
+          && isValidLiveStreamMessage(incoming(), streamId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(streamId)
+          && isValidId(messageId)
+          && resource != null
+          && (
+            existing().authorUid == request.auth.uid
+            || (
+              exists(/databases/$(database)/documents/liveStreams/$(streamId))
+              && get(/databases/$(database)/documents/liveStreams/$(streamId)).data.hostUid == request.auth.uid
+            )
+          );
+      }
+
+      match /viewers/{userId} {
+        allow get: if isValidId(streamId) && isValidId(userId) && canReadLiveStream();
+        allow list: if isValidId(streamId) && canReadLiveStream();
+        allow create: if isVerifiedUser()
+          && isValidId(streamId)
+          && isValidId(userId)
+          && isOwner(userId)
+          && canReadLiveStream()
+          && isValidLiveStreamViewer(incoming(), streamId, userId)
+          && incoming().joinedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(streamId)
+          && isValidId(userId)
+          && isOwner(userId)
+          && canReadLiveStream()
+          && isValidLiveStreamViewer(incoming(), streamId, userId)
+          && incoming().streamId == existing().streamId
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'joinedAt']);
+        allow delete: if isVerifiedUser() && isValidId(streamId) && isValidId(userId) && isOwner(userId);
+      }
     }
   }
 }

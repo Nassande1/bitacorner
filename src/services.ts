@@ -31,6 +31,18 @@ import { auth, db, googleProvider } from './firebase';
 import firebaseConfig from '../firebase-applet-config.json';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 import {
+  LIVE_STREAM_CATEGORIES,
+  LIVE_STREAM_DESC_MAX,
+  LIVE_STREAM_MSG_MAX,
+  LIVE_STREAM_TITLE_MAX,
+  LIVE_STREAM_URL_MAX,
+  isValidLiveStreamHttpsUrl,
+  type LiveStreamCategory,
+  type LiveStreamMessageKind,
+  type LiveStreamStatus,
+  type LiveStreamVisibility,
+} from './liveStreamUtils';
+import {
   AVATAR_DATA_URL_MAX,
   AVATAR_DATA_URL_REGEX,
   BIO_MAX,
@@ -177,6 +189,41 @@ export interface MeetupRsvpRecord {
   username: string;
   status: 'going' | 'interested';
   updatedAt?: TimestampLike;
+}
+
+export interface LiveStreamRecord {
+  id: string;
+  hostUid: string;
+  hostName: string;
+  hostUsername: string;
+  title: string;
+  description: string;
+  category: LiveStreamCategory;
+  streamUrl?: string;
+  startsAtIso?: string;
+  status: LiveStreamStatus;
+  visibility: LiveStreamVisibility;
+  createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
+}
+
+export interface LiveStreamMessageRecord {
+  id: string;
+  streamId: string;
+  authorUid: string;
+  authorName: string;
+  authorUsername: string;
+  text: string;
+  kind: LiveStreamMessageKind;
+  createdAt?: TimestampLike;
+}
+
+export interface LiveStreamViewerRecord {
+  streamId: string;
+  uid: string;
+  name: string;
+  username: string;
+  joinedAt?: TimestampLike;
 }
 
 export interface ChatRequestRecord {
@@ -2750,4 +2797,252 @@ export async function saveMyDriveBackupState(
 
   return nextPayload as unknown as DriveBackupStateRecord;
 }
+
+export function subscribePublicLiveStreams(
+  onData: (items: LiveStreamRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'liveStreams'), where('visibility', '==', 'public'), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<LiveStreamRecord, 'id'>),
+      }));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'liveStreams');
+    }
+  );
+}
+
+export function subscribeMyLiveStreams(
+  uid: string,
+  onData: (items: LiveStreamRecord[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'liveStreams'), where('hostUid', '==', uid), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<LiveStreamRecord, 'id'>),
+      }));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'liveStreams');
+    }
+  );
+}
+
+export async function createLiveStream(
+  host: PublicProfile,
+  input: {
+    title: string;
+    description: string;
+    category: LiveStreamCategory;
+    streamUrl?: string;
+    startsAtIso?: string;
+    status: 'live' | 'scheduled';
+    visibility?: LiveStreamVisibility;
+  }
+): Promise<string> {
+  const title = input.title.trim().slice(0, LIVE_STREAM_TITLE_MAX);
+  const description = input.description.trim().slice(0, LIVE_STREAM_DESC_MAX);
+  if (title.length < 2) {
+    throw new Error('Live stream title must be at least 2 characters');
+  }
+  const category = (LIVE_STREAM_CATEGORIES as readonly string[]).includes(input.category)
+    ? input.category
+    : 'General';
+  const cleanUrl = (input.streamUrl ?? '').trim().slice(0, LIVE_STREAM_URL_MAX);
+  if (cleanUrl && !isValidLiveStreamHttpsUrl(cleanUrl)) {
+    throw new Error('Stream link must start with https:// (e.g. YouTube Live, Meet, or Zoom)');
+  }
+  const cleanStarts = (input.startsAtIso ?? '').trim().slice(0, 40);
+
+  const ref = doc(collection(db, 'liveStreams'));
+  const payload: Record<string, unknown> = {
+    hostUid: host.uid,
+    hostName: host.name,
+    hostUsername: host.username,
+    title,
+    description,
+    category,
+    status: input.status === 'scheduled' ? 'scheduled' : 'live',
+    visibility: input.visibility === 'followers' ? 'followers' : 'public',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanUrl) payload.streamUrl = cleanUrl;
+  if (cleanStarts) payload.startsAtIso = cleanStarts;
+
+  try {
+    await setDoc(ref, payload);
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `liveStreams/${ref.id}`);
+  }
+}
+
+export async function updateLiveStream(
+  streamId: string,
+  patch: Partial<{
+    title: string;
+    description: string;
+    category: LiveStreamCategory;
+    streamUrl: string;
+    startsAtIso: string;
+    status: LiveStreamStatus;
+    visibility: LiveStreamVisibility;
+  }>
+): Promise<void> {
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (typeof patch.title === 'string') payload.title = patch.title.trim().slice(0, LIVE_STREAM_TITLE_MAX);
+  if (typeof patch.description === 'string') payload.description = patch.description.trim().slice(0, LIVE_STREAM_DESC_MAX);
+  if (typeof patch.category === 'string' && (LIVE_STREAM_CATEGORIES as readonly string[]).includes(patch.category)) {
+    payload.category = patch.category;
+  }
+  if (typeof patch.streamUrl === 'string') {
+    const cleanUrl = patch.streamUrl.trim().slice(0, LIVE_STREAM_URL_MAX);
+    if (cleanUrl && !isValidLiveStreamHttpsUrl(cleanUrl)) {
+      throw new Error('Stream link must start with https://');
+    }
+    payload.streamUrl = cleanUrl;
+  }
+  if (typeof patch.startsAtIso === 'string') payload.startsAtIso = patch.startsAtIso.trim().slice(0, 40);
+  if (patch.status) payload.status = patch.status;
+  if (patch.visibility) payload.visibility = patch.visibility;
+
+  const path = `liveStreams/${streamId}`;
+  try {
+    await updateDoc(doc(db, 'liveStreams', streamId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteLiveStream(streamId: string): Promise<void> {
+  const path = `liveStreams/${streamId}`;
+  try {
+    await deleteDoc(doc(db, 'liveStreams', streamId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeLiveStreamMessages(
+  streamId: string,
+  onData: (items: LiveStreamMessageRecord[]) => void
+): Unsubscribe {
+  const path = `liveStreams/${streamId}/messages`;
+  const q = query(collection(db, 'liveStreams', streamId, 'messages'), orderBy('createdAt', 'asc'), limit(120));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<LiveStreamMessageRecord, 'id'>),
+      }));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function sendLiveStreamMessage(
+  streamId: string,
+  author: PublicProfile,
+  text: string,
+  kind: LiveStreamMessageKind = 'chat'
+): Promise<string> {
+  const cleanText = text.trim().slice(0, LIVE_STREAM_MSG_MAX);
+  if (!cleanText) {
+    throw new Error('Write a message first');
+  }
+  const ref = doc(collection(db, 'liveStreams', streamId, 'messages'));
+  const path = `liveStreams/${streamId}/messages/${ref.id}`;
+  try {
+    await setDoc(ref, {
+      streamId,
+      authorUid: author.uid,
+      authorName: author.name,
+      authorUsername: author.username,
+      text: cleanText,
+      kind: kind === 'question' ? 'question' : 'chat',
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteLiveStreamMessage(
+  streamId: string,
+  messageId: string
+): Promise<void> {
+  const path = `liveStreams/${streamId}/messages/${messageId}`;
+  try {
+    await deleteDoc(doc(db, 'liveStreams', streamId, 'messages', messageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeLiveStreamViewers(
+  streamId: string,
+  onData: (items: LiveStreamViewerRecord[]) => void
+): Unsubscribe {
+  const path = `liveStreams/${streamId}/viewers`;
+  const q = query(collection(db, 'liveStreams', streamId, 'viewers'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        ...(d.data({ serverTimestamps: 'estimate' }) as LiveStreamViewerRecord),
+      }));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function joinLiveStreamViewer(
+  streamId: string,
+  viewer: PublicProfile
+): Promise<void> {
+  const ref = doc(db, 'liveStreams', streamId, 'viewers', viewer.uid);
+  const path = `liveStreams/${streamId}/viewers/${viewer.uid}`;
+  try {
+    await setDoc(ref, {
+      streamId,
+      uid: viewer.uid,
+      name: viewer.name,
+      username: viewer.username,
+      joinedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function leaveLiveStreamViewer(
+  streamId: string,
+  uid: string
+): Promise<void> {
+  const path = `liveStreams/${streamId}/viewers/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'liveStreams', streamId, 'viewers', uid));
+  } catch {
+    // Non-fatal cleanup error when leaving stream room
+  }
+}
+
 

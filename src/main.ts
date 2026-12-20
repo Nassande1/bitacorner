@@ -158,6 +158,20 @@ import {
   uploadProfilePhoto,
   upsertChatReceipt,
   upsertMeetupRsvp,
+  createLiveStream,
+  deleteLiveStream,
+  deleteLiveStreamMessage,
+  joinLiveStreamViewer,
+  leaveLiveStreamViewer,
+  sendLiveStreamMessage,
+  subscribeLiveStreamMessages,
+  subscribeLiveStreamViewers,
+  subscribeMyLiveStreams,
+  subscribePublicLiveStreams,
+  updateLiveStream,
+  type LiveStreamMessageRecord,
+  type LiveStreamRecord,
+  type LiveStreamViewerRecord,
   type AnnouncementRecord,
   type BlockRecord,
   type ChatMessageRecord,
@@ -230,6 +244,19 @@ import {
   type LiveConnectionState,
 } from './liveIndicator';
 import {
+  LIVE_STREAM_CATEGORIES,
+  LIVE_STREAM_DESC_MAX,
+  LIVE_STREAM_MSG_MAX,
+  LIVE_STREAM_TITLE_MAX,
+  LIVE_STREAM_URL_MAX,
+  formatLiveElapsed,
+  getLiveStreamStatusLabel,
+  isValidLiveStreamHttpsUrl,
+  parseLiveStreamSource,
+  sortLiveStreams,
+  type LiveStreamCategory,
+} from './liveStreamUtils';
+import {
   CHAT_REACTION_EMOJIS,
   CHAT_TONES,
   CHAT_WALLPAPERS,
@@ -297,6 +324,16 @@ let followerPostsCache: PostRecord[] = [];
 let meetupsList: MeetupRecord[] = [];
 let publicMeetupsCache: MeetupRecord[] = [];
 let myMeetupsCache: MeetupRecord[] = [];
+let liveStreamsList: LiveStreamRecord[] = [];
+let publicLiveStreamsCache: LiveStreamRecord[] = [];
+let myLiveStreamsCache: LiveStreamRecord[] = [];
+let publicLiveStreamsUnsub: Unsubscribe | null = null;
+let myLiveStreamsUnsub: Unsubscribe | null = null;
+let activeLiveRoomStreamId: string | null = null;
+let activeLiveMessagesUnsub: Unsubscribe | null = null;
+let activeLiveViewersUnsub: Unsubscribe | null = null;
+let activeLocalBroadcastStream: MediaStream | null = null;
+let activeLiveElapsedTimer: number | undefined;
 let postEngagementMap = new Map<string, { likeUids: string[]; commentsCount: number }>();
 let postEngagementRequested = new Set<string>();
 let meetupRsvpsMap = new Map<string, MeetupRsvpRecord[]>();
@@ -388,7 +425,7 @@ let activeCategoryFilter = '';
 let activeAccountSubtab: AccountSubtab = initialRoute.accountSubtab;
 let activeWalletSubtab: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw' = 'Transactions';
 let activeRequestSubtab: 'All' | 'Incoming' | 'Outgoing' = 'All';
-let activeFeedFilter: 'all' | 'public' | 'followers' | 'mine' | 'meetups' = 'all';
+let activeFeedFilter: 'all' | 'public' | 'followers' | 'mine' | 'meetups' | 'live' = 'all';
 let activeChatInboxFilter: 'all' | 'direct' | 'groups' | 'unread' | 'archived' | 'locked' = 'all';
 let activeChat: ChatRecord | null = null;
 let chatMessagesUnsub: Unsubscribe | null = null;
@@ -603,6 +640,7 @@ function closeModal(): void {
     activeCommentsUnsub();
     activeCommentsUnsub = null;
   }
+  cleanupActiveLiveRoom();
   overlayEl.classList.remove('show');
 }
 
@@ -783,6 +821,15 @@ function cleanupLiveDataSubscriptions(): void {
     myMeetupsUnsub();
     myMeetupsUnsub = null;
   }
+  if (publicLiveStreamsUnsub) {
+    publicLiveStreamsUnsub();
+    publicLiveStreamsUnsub = null;
+  }
+  if (myLiveStreamsUnsub) {
+    myLiveStreamsUnsub();
+    myLiveStreamsUnsub = null;
+  }
+  cleanupActiveLiveRoom();
   if (activeCommentsUnsub) {
     activeCommentsUnsub();
     activeCommentsUnsub = null;
@@ -1212,6 +1259,43 @@ function rebuildMergedMeetups(): void {
   );
 }
 
+function rebuildMergedLiveStreams(): void {
+  const map = new Map<string, LiveStreamRecord>();
+  publicLiveStreamsCache.forEach((s) => map.set(s.id, s));
+  myLiveStreamsCache.forEach((s) => map.set(s.id, s));
+  liveStreamsList = sortLiveStreams(Array.from(map.values()));
+}
+
+function stopLocalBroadcastMedia(): void {
+  if (activeLocalBroadcastStream) {
+    activeLocalBroadcastStream.getTracks().forEach((track) => track.stop());
+    activeLocalBroadcastStream = null;
+  }
+  if (activeLiveElapsedTimer !== undefined) {
+    window.clearInterval(activeLiveElapsedTimer);
+    activeLiveElapsedTimer = undefined;
+  }
+}
+
+function cleanupActiveLiveRoom(): void {
+  stopLocalBroadcastMedia();
+  if (activeLiveMessagesUnsub) {
+    activeLiveMessagesUnsub();
+    activeLiveMessagesUnsub = null;
+  }
+  if (activeLiveViewersUnsub) {
+    activeLiveViewersUnsub();
+    activeLiveViewersUnsub = null;
+  }
+  if (activeLiveRoomStreamId && currentUser) {
+    const leavingId = activeLiveRoomStreamId;
+    activeLiveRoomStreamId = null;
+    void leaveLiveStreamViewer(leavingId, currentUser.uid);
+  } else {
+    activeLiveRoomStreamId = null;
+  }
+}
+
 function maybeTouchPresence(force = false): void {
   if (!currentUser || !publicProfile) return;
   const now = Date.now();
@@ -1370,6 +1454,22 @@ function startLiveDataListeners(uid: string): void {
   myMeetupsUnsub = subscribeMyMeetups(uid, (items) => {
     myMeetupsCache = items;
     rebuildMergedMeetups();
+    if (activeTab === 'Timeline') {
+      renderTimelineListOnly(searchInputEl.value);
+    }
+  });
+
+  publicLiveStreamsUnsub = subscribePublicLiveStreams((items) => {
+    publicLiveStreamsCache = items;
+    rebuildMergedLiveStreams();
+    if (activeTab === 'Timeline') {
+      renderTimelineListOnly(searchInputEl.value);
+    }
+  });
+
+  myLiveStreamsUnsub = subscribeMyLiveStreams(uid, (items) => {
+    myLiveStreamsCache = items;
+    rebuildMergedLiveStreams();
     if (activeTab === 'Timeline') {
       renderTimelineListOnly(searchInputEl.value);
     }
@@ -4379,22 +4479,523 @@ function openHostMeetupModal(): void {
   });
 }
 
-function getTimelineCounts(): { all: number; pub: number; fol: number; mine: number; meetups: number } {
+function getVisibleLiveStreams(): LiveStreamRecord[] {
+  return liveStreamsList.filter((s) => {
+    if (isBlockedUid(s.hostUid)) return false;
+    if (s.visibility === 'public') return true;
+    if (!currentUser) return false;
+    if (s.hostUid === currentUser.uid) return true;
+    return followingList.some((f) => f.targetUid === s.hostUid);
+  });
+}
+
+function getLiveStreamsSignature(streams: LiveStreamRecord[]): string {
+  return streams
+    .map((s) => `${s.id}:${s.status}:${s.title}:${s.category}:${s.streamUrl || ''}:${s.updatedAt?.seconds ?? 0}`)
+    .join('|');
+}
+
+function renderLiveStreamCardHtml(stream: LiveStreamRecord): string {
+  const isHost = stream.hostUid === currentUser?.uid;
+  const parsed = parseLiveStreamSource(stream.streamUrl);
+  const statusLabel = getLiveStreamStatusLabel(stream.status);
+  const startText =
+    stream.status === 'scheduled' && stream.startsAtIso
+      ? ` · ${formatMeetupDateTime(stream.startsAtIso)}`
+      : '';
+  const sourceText = parsed.kind !== 'none' ? ` · ${parsed.label}` : '';
+  return `
+    <article class="live-stream-card is-${escapeHtml(stream.status)}" data-live-card="${escapeHtml(stream.id)}">
+      <div class="live-stream-card-head">
+        <span class="live-stream-state-text">
+          <span class="live-stream-dot is-${escapeHtml(stream.status)}" aria-hidden="true"></span>
+          ${escapeHtml(statusLabel)}
+        </span>
+        <span class="live-stream-meta">${escapeHtml(stream.category)}${escapeHtml(sourceText)}${escapeHtml(startText)}</span>
+      </div>
+      <h3 class="live-stream-title">${escapeHtml(stream.title)}</h3>
+      ${stream.description ? `<p class="live-stream-desc">${escapeHtml(stream.description)}</p>` : ''}
+      <div class="live-stream-footer">
+        <span class="live-stream-host">Host: ${escapeHtml(stream.hostName)} <span class="handle-short">@${escapeHtml(stream.hostUsername)}</span></span>
+        <div class="live-stream-actions">
+          <button type="button" class="btn primary" data-open-live="${escapeHtml(stream.id)}">${stream.status === 'live' ? (isHost ? 'Open Studio' : 'Join Live') : stream.status === 'scheduled' ? 'Open Room' : 'View Chat'}</button>
+        </div>
+      </div>
+    </article>`;
+}
+
+function bindLiveStreamCardActions(container: HTMLElement): void {
+  container.querySelectorAll<HTMLButtonElement>('[data-open-live]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.openLive;
+      if (!id) return;
+      if (!currentUser || !publicProfile) {
+        requireSignedInModal('join live streams');
+        return;
+      }
+      openLiveStreamRoomModal(id);
+    });
+  });
+}
+
+function openGoLiveModal(): void {
+  if (!currentUser || !publicProfile) {
+    requireSignedInModal('start a live stream');
+    return;
+  }
+  const host = publicProfile;
+  const categoryOptions = LIVE_STREAM_CATEGORIES.map(
+    (cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`
+  ).join('');
+  const defaultLater = new Date(Date.now() + 3600_000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const defaultLocal = `${defaultLater.getFullYear()}-${pad(defaultLater.getMonth() + 1)}-${pad(defaultLater.getDate())}T${pad(defaultLater.getHours())}:${pad(defaultLater.getMinutes())}`;
+
+  openModal(`
+    <h2 style="margin:0 0 6px;font-size:18px">Start or Schedule a Live Stream</h2>
+    <p style="margin:0 0 14px;color:var(--muted);font-size:13px">Host classes, student study rooms, tutorials, workshops, or community Q&amp;A with live chat.</p>
+    <form id="go-live-form" class="form-stack">
+      <label class="field-label">Title
+        <input id="live-title-input" type="text" required minlength="2" maxlength="${LIVE_STREAM_TITLE_MAX}" placeholder="e.g. Organic Chemistry Revision or Coding Lab">
+      </label>
+      <label class="field-label">Category
+        <select id="live-category-input">${categoryOptions}</select>
+      </label>
+      <label class="field-label">Description (optional)
+        <textarea id="live-desc-input" rows="2" maxlength="${LIVE_STREAM_DESC_MAX}" placeholder="Topics, syllabus, or instructions for viewers"></textarea>
+      </label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <label class="field-label">When
+          <select id="live-status-input">
+            <option value="live">Go Live Now</option>
+            <option value="scheduled">Schedule for Later</option>
+          </select>
+        </label>
+        <label class="field-label">Visibility
+          <select id="live-visibility-input">
+            <option value="public">Public</option>
+            <option value="followers">Followers only</option>
+          </select>
+        </label>
+      </div>
+      <label class="field-label" id="live-starts-wrap" hidden>Start Date &amp; Time
+        <input id="live-starts-input" type="datetime-local" value="${defaultLocal}">
+      </label>
+      <label class="field-label">Stream Link (optional HTTPS)
+        <input id="live-url-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" placeholder="https://youtube.com/live/... · Meet · Zoom · Twitch · .mp4">
+        <span style="font-size:11px;color:var(--muted);font-weight:400">YouTube Live embeds inside the room; Meet, Zoom, and Twitch open cleanly. Leave blank to use camera/screen preview + live Q&amp;A chat.</span>
+      </label>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+        <button type="button" class="btn" id="live-cancel-btn">Cancel</button>
+        <button type="submit" class="btn primary" id="live-create-btn">Go Live</button>
+      </div>
+    </form>`);
+
+  const statusSel = document.getElementById('live-status-input') as HTMLSelectElement | null;
+  const startsWrap = document.getElementById('live-starts-wrap');
+  const createBtn = document.getElementById('live-create-btn') as HTMLButtonElement | null;
+  statusSel?.addEventListener('change', () => {
+    const isSched = statusSel.value === 'scheduled';
+    if (startsWrap) startsWrap.hidden = !isSched;
+    if (createBtn) createBtn.textContent = isSched ? 'Schedule Stream' : 'Go Live';
+  });
+  document.getElementById('live-cancel-btn')?.addEventListener('click', closeModal);
+
+  document.getElementById('go-live-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const titleEl = document.getElementById('live-title-input') as HTMLInputElement;
+    const catEl = document.getElementById('live-category-input') as HTMLSelectElement;
+    const descEl = document.getElementById('live-desc-input') as HTMLTextAreaElement;
+    const visEl = document.getElementById('live-visibility-input') as HTMLSelectElement;
+    const urlEl = document.getElementById('live-url-input') as HTMLInputElement;
+    const startsEl = document.getElementById('live-starts-input') as HTMLInputElement;
+    const statusVal = statusSel?.value === 'scheduled' ? 'scheduled' : 'live';
+    const rawUrl = urlEl.value.trim();
+
+    if (rawUrl && !isValidLiveStreamHttpsUrl(rawUrl)) {
+      toast('Stream link must start with https://');
+      return;
+    }
+
+    let startsAtIso = '';
+    if (statusVal === 'scheduled' && startsEl.value) {
+      const d = new Date(startsEl.value);
+      if (!Number.isNaN(d.getTime())) startsAtIso = d.toISOString();
+    }
+
+    if (createBtn) createBtn.disabled = true;
+    try {
+      const streamId = await createLiveStream(host, {
+        title: titleEl.value,
+        description: descEl.value,
+        category: catEl.value as LiveStreamCategory,
+        streamUrl: rawUrl || undefined,
+        startsAtIso: startsAtIso || undefined,
+        status: statusVal,
+        visibility: visEl.value === 'followers' ? 'followers' : 'public',
+      });
+      toast(statusVal === 'live' ? 'Live room is now open' : 'Live stream scheduled');
+      activeFeedFilter = 'live';
+      renderTimelineListOnly(searchInputEl.value);
+      openLiveStreamRoomModal(streamId);
+    } catch (err) {
+      if (createBtn) createBtn.disabled = false;
+      toast(err instanceof Error ? err.message : 'Could not start live stream');
+    }
+  });
+}
+
+function openLiveStreamRoomModal(streamId: string): void {
+  if (!currentUser || !publicProfile) {
+    requireSignedInModal('join live streams');
+    return;
+  }
+  const stream = liveStreamsList.find((s) => s.id === streamId);
+  if (!stream) {
+    toast('Live stream room not found');
+    return;
+  }
+
+  cleanupActiveLiveRoom();
+  activeLiveRoomStreamId = streamId;
+  const me = publicProfile;
+  const isHost = stream.hostUid === me.uid;
+  const parsed = parseLiveStreamSource(stream.streamUrl);
+
+  let stageHtml = '';
+  if (parsed.kind === 'youtube') {
+    stageHtml = `<iframe class="live-stage-embed" src="${escapeHtml(parsed.embedUrl)}" title="${escapeHtml(stream.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+  } else if (parsed.kind === 'video') {
+    stageHtml = `<video class="live-stage-video" src="${escapeHtml(parsed.mediaUrl)}" controls playsinline></video>`;
+  } else if (parsed.kind !== 'none') {
+    stageHtml = `
+      <div class="live-stage-placeholder">
+        <div class="live-stage-title">${escapeHtml(parsed.label)} Session</div>
+        <p>${stream.status === 'live' ? 'Tap below to join the live video stream, and keep this room open for Q&amp;A chat.' : 'Stream link is ready below.'}</p>
+        <a class="btn primary" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">Join on ${escapeHtml(parsed.label)}</a>
+      </div>`;
+  } else {
+    stageHtml = `
+      <div class="live-stage-placeholder" id="live-stage-placeholder">
+        <div class="live-stage-title">${isHost ? 'Host Broadcast Studio' : 'Live Q&amp;A Room Open'}</div>
+        <p>${isHost ? 'Start your camera or share your screen to preview live, or add a YouTube Live / Meet / Zoom link so every student can watch together.' : 'Live chat and student questions are open right now. When the host adds a YouTube Live, Meet, or Zoom link, it appears here.'}</p>
+      </div>`;
+  }
+
+  openModal(`
+    <div class="live-room-shell">
+      <div class="live-room-top">
+        <div>
+          <div class="live-stream-state-text">
+            <span class="live-stream-dot is-${escapeHtml(stream.status)}" aria-hidden="true"></span>
+            <span id="live-room-status-label">${escapeHtml(getLiveStreamStatusLabel(stream.status))}</span>
+            <span aria-hidden="true">·</span>
+            <span>${escapeHtml(stream.category)}</span>
+            <span aria-hidden="true">·</span>
+            <span id="live-room-viewer-count">1 watching</span>
+            <span id="live-room-elapsed" class="live-room-elapsed" hidden>00:00</span>
+          </div>
+          <h2 class="live-room-title">${escapeHtml(stream.title)}</h2>
+          <div class="live-room-host">Hosted by ${escapeHtml(stream.hostName)} <span class="handle-short">@${escapeHtml(stream.hostUsername)}</span></div>
+        </div>
+        <button type="button" class="icon-btn" id="live-room-close" aria-label="Leave live room">✕</button>
+      </div>
+
+      <div class="live-stage" id="live-stage">
+        ${stageHtml}
+        <video id="live-host-preview" class="live-stage-video" muted autoplay playsinline hidden></video>
+      </div>
+
+      ${
+        isHost
+          ? `<div class="live-studio-controls">
+               <button type="button" class="btn" id="live-btn-camera">Start Camera</button>
+               <button type="button" class="btn" id="live-btn-screen">Share Screen</button>
+               <button type="button" class="btn" id="live-btn-mute" hidden>Mute Mic</button>
+               <button type="button" class="btn" id="live-btn-stop-media" hidden>Stop Preview</button>
+               <button type="button" class="btn" id="live-btn-link">Stream Link</button>
+               ${stream.status === 'scheduled' ? '<button type="button" class="btn primary" id="live-btn-start-now">Start Live</button>' : ''}
+               ${stream.status !== 'ended' ? '<button type="button" class="btn live-end-btn" id="live-btn-end">End Stream</button>' : ''}
+               <button type="button" class="more" id="live-btn-delete" style="color:#c93b3b;margin-left:auto">Delete</button>
+             </div>
+             <form id="live-link-editor" class="live-chat-form" hidden style="border:1px solid var(--line);border-radius:10px">
+               <input id="live-link-editor-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" value="${escapeHtml(stream.streamUrl || '')}" placeholder="https://youtube.com/live/... · Meet · Zoom · .mp4">
+               <button type="submit" class="btn primary">Save</button>
+             </form>`
+          : `<div class="live-viewer-bar">
+               <button type="button" class="btn" id="live-btn-copy-link">Copy Room Link</button>
+               ${parsed.kind !== 'none' ? `<a class="btn" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(parsed.label)}</a>` : ''}
+             </div>`
+      }
+
+      ${stream.description ? `<p class="live-room-desc">${escapeHtml(stream.description)}</p>` : ''}
+
+      <div class="live-chat-panel">
+        <div class="live-chat-head">
+          <span>Live Chat &amp; Student Q&amp;A</span>
+          <span id="live-chat-count" class="live-chat-count">0 messages</span>
+        </div>
+        <div class="live-chat-list" id="live-chat-list">
+          <div class="live-chat-empty">No messages yet. Say hello or ask a question!</div>
+        </div>
+        <form id="live-chat-form" class="live-chat-form">
+          <label class="live-q-toggle" title="Highlight as a student question">
+            <input type="checkbox" id="live-chat-is-question">
+            <span>Question</span>
+          </label>
+          <input id="live-chat-input" type="text" maxlength="${LIVE_STREAM_MSG_MAX}" placeholder="Write a message or question…" autocomplete="off">
+          <button type="submit" class="btn primary" id="live-chat-send">Send</button>
+        </form>
+      </div>
+    </div>`);
+
+  document.getElementById('live-room-close')?.addEventListener('click', closeModal);
+
+  void joinLiveStreamViewer(streamId, me).catch(() => undefined);
+
+  activeLiveViewersUnsub = subscribeLiveStreamViewers(streamId, (viewers: LiveStreamViewerRecord[]) => {
+    const countEl = document.getElementById('live-room-viewer-count');
+    if (countEl) {
+      const n = Math.max(1, viewers.length);
+      countEl.textContent = `${n} watching`;
+    }
+  });
+
+  const renderLiveMessages = (msgs: LiveStreamMessageRecord[]) => {
+    const listEl = document.getElementById('live-chat-list');
+    const countEl = document.getElementById('live-chat-count');
+    if (countEl) {
+      const qCount = msgs.filter((m) => m.kind === 'question').length;
+      countEl.textContent = qCount > 0 ? `${msgs.length} messages · ${qCount} Q` : `${msgs.length} messages`;
+    }
+    if (!listEl) return;
+    if (!msgs.length) {
+      listEl.innerHTML = '<div class="live-chat-empty">No messages yet. Say hello or ask a question!</div>';
+      return;
+    }
+    listEl.innerHTML = msgs
+      .map((m) => {
+        const canDel = m.authorUid === me.uid || isHost;
+        const isQ = m.kind === 'question';
+        return `<div class="live-chat-msg ${isQ ? 'is-question' : ''}">
+          <div class="live-chat-msg-head">
+            <span><b>${escapeHtml(m.authorName)}</b> <span class="handle-short">@${escapeHtml(m.authorUsername)}</span>${isQ ? ' · <strong class="live-q-tag">Question</strong>' : ''}</span>
+            ${canDel ? `<button type="button" class="live-chat-del" data-del-live-msg="${escapeHtml(m.id)}" aria-label="Delete message">✕</button>` : ''}
+          </div>
+          <div class="live-chat-msg-text">${escapeHtml(m.text)}</div>
+        </div>`;
+      })
+      .join('');
+    listEl.querySelectorAll<HTMLButtonElement>('[data-del-live-msg]').forEach((delBtn) => {
+      delBtn.addEventListener('click', () => {
+        const mid = delBtn.dataset.delLiveMsg;
+        if (mid) void deleteLiveStreamMessage(streamId, mid);
+      });
+    });
+    listEl.scrollTop = listEl.scrollHeight;
+  };
+
+  activeLiveMessagesUnsub = subscribeLiveStreamMessages(streamId, renderLiveMessages);
+
+  document.getElementById('live-chat-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const input = document.getElementById('live-chat-input') as HTMLInputElement | null;
+    const isQEl = document.getElementById('live-chat-is-question') as HTMLInputElement | null;
+    const text = input?.value.trim() || '';
+    if (!text) return;
+    if (input) input.value = '';
+    try {
+      await sendLiveStreamMessage(streamId, me, text, isQEl?.checked ? 'question' : 'chat');
+      if (isQEl) isQEl.checked = false;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not send message');
+    }
+  });
+
+  document.getElementById('live-btn-copy-link')?.addEventListener('click', async () => {
+    const shareUrl = `${window.location.origin}/?tab=Timeline`;
+    try {
+      await navigator.clipboard.writeText(`${stream.title} — ${shareUrl}`);
+      toast('Room link copied');
+    } catch {
+      toast('Could not copy link');
+    }
+  });
+
+  if (isHost) {
+    const previewEl = document.getElementById('live-host-preview') as HTMLVideoElement | null;
+    const placeholderEl = document.getElementById('live-stage-placeholder');
+    const muteBtn = document.getElementById('live-btn-mute') as HTMLButtonElement | null;
+    const stopBtn = document.getElementById('live-btn-stop-media') as HTMLButtonElement | null;
+    const elapsedEl = document.getElementById('live-room-elapsed');
+    const linkEditorForm = document.getElementById('live-link-editor') as HTMLFormElement | null;
+
+    const attachLocalStream = (mediaStream: MediaStream) => {
+      stopLocalBroadcastMedia();
+      activeLocalBroadcastStream = mediaStream;
+      if (previewEl) {
+        previewEl.srcObject = mediaStream;
+        previewEl.hidden = false;
+      }
+      if (placeholderEl) placeholderEl.hidden = true;
+      if (muteBtn) {
+        muteBtn.hidden = mediaStream.getAudioTracks().length === 0;
+        muteBtn.textContent = 'Mute Mic';
+      }
+      if (stopBtn) stopBtn.hidden = false;
+      const startedMs = Date.now();
+      if (elapsedEl) {
+        elapsedEl.hidden = false;
+        elapsedEl.textContent = '00:00';
+      }
+      activeLiveElapsedTimer = window.setInterval(() => {
+        if (elapsedEl) elapsedEl.textContent = formatLiveElapsed((Date.now() - startedMs) / 1000);
+      }, 1000);
+      mediaStream.getTracks().forEach((t) => {
+        t.addEventListener('ended', () => {
+          if (activeLocalBroadcastStream === mediaStream) {
+            stopLocalBroadcastMedia();
+            if (previewEl) {
+              previewEl.srcObject = null;
+              previewEl.hidden = true;
+            }
+            if (placeholderEl) placeholderEl.hidden = false;
+            if (muteBtn) muteBtn.hidden = true;
+            if (stopBtn) stopBtn.hidden = true;
+            if (elapsedEl) elapsedEl.hidden = true;
+          }
+        });
+      });
+    };
+
+    document.getElementById('live-btn-camera')?.addEventListener('click', async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        toast('Camera not supported in this browser');
+        return;
+      }
+      try {
+        const ms = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        attachLocalStream(ms);
+        toast('Camera preview active — add a Meet/YouTube link to share with all students');
+      } catch {
+        toast('Camera or mic permission denied');
+      }
+    });
+
+    document.getElementById('live-btn-screen')?.addEventListener('click', async () => {
+      if (!navigator.mediaDevices?.getDisplayMedia) {
+        toast('Screen sharing is not supported on this device');
+        return;
+      }
+      try {
+        const ms = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        attachLocalStream(ms);
+        toast('Screen preview active');
+      } catch {
+        toast('Screen sharing cancelled');
+      }
+    });
+
+    muteBtn?.addEventListener('click', () => {
+      const audioTracks = activeLocalBroadcastStream?.getAudioTracks() || [];
+      if (!audioTracks.length) return;
+      const nextEnabled = !audioTracks[0].enabled;
+      audioTracks.forEach((t) => (t.enabled = nextEnabled));
+      muteBtn.textContent = nextEnabled ? 'Mute Mic' : 'Unmute Mic';
+    });
+
+    stopBtn?.addEventListener('click', () => {
+      stopLocalBroadcastMedia();
+      if (previewEl) {
+        previewEl.srcObject = null;
+        previewEl.hidden = true;
+      }
+      if (placeholderEl) placeholderEl.hidden = false;
+      if (muteBtn) muteBtn.hidden = true;
+      stopBtn.hidden = true;
+      if (elapsedEl) elapsedEl.hidden = true;
+    });
+
+    document.getElementById('live-btn-link')?.addEventListener('click', () => {
+      if (!linkEditorForm) return;
+      linkEditorForm.hidden = !linkEditorForm.hidden;
+      if (!linkEditorForm.hidden) {
+        (document.getElementById('live-link-editor-input') as HTMLInputElement | null)?.focus();
+      }
+    });
+
+    linkEditorForm?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const inputEl = document.getElementById('live-link-editor-input') as HTMLInputElement | null;
+      const clean = (inputEl?.value || '').trim();
+      if (clean && !isValidLiveStreamHttpsUrl(clean)) {
+        toast('Stream link must start with https://');
+        return;
+      }
+      try {
+        await updateLiveStream(streamId, { streamUrl: clean });
+        toast('Stream link updated');
+        const refreshed = liveStreamsList.find((s) => s.id === streamId);
+        if (refreshed) refreshed.streamUrl = clean;
+        openLiveStreamRoomModal(streamId);
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Could not update stream link');
+      }
+    });
+
+    document.getElementById('live-btn-start-now')?.addEventListener('click', async () => {
+      try {
+        await updateLiveStream(streamId, { status: 'live' });
+        toast('Stream is now live');
+        const label = document.getElementById('live-room-status-label');
+        if (label) label.textContent = 'LIVE';
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Could not start stream');
+      }
+    });
+
+    document.getElementById('live-btn-end')?.addEventListener('click', async () => {
+      try {
+        await updateLiveStream(streamId, { status: 'ended' });
+        stopLocalBroadcastMedia();
+        toast('Live stream ended');
+        closeModal();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Could not end stream');
+      }
+    });
+
+    document.getElementById('live-btn-delete')?.addEventListener('click', async () => {
+      try {
+        await deleteLiveStream(streamId);
+        toast('Live stream removed');
+        closeModal();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Could not delete stream');
+      }
+    });
+  }
+}
+
+function getTimelineCounts(): { all: number; pub: number; fol: number; mine: number; meetups: number; live: number } {
   const visible = postsList.filter((p) => !isBlockedUid(p.authorUid));
   const visibleMeetups = getVisibleMeetups();
+  const visibleLive = getVisibleLiveStreams();
   return {
     all: visible.length,
     pub: visible.filter((p) => p.visibility === 'public').length,
     fol: visible.filter((p) => p.visibility === 'followers').length,
     mine: visible.filter((p) => p.authorUid === currentUser?.uid).length,
     meetups: visibleMeetups.length,
+    live: visibleLive.length,
   };
 }
 
 function updateTimelineFilterLabels(): void {
   const counts = getTimelineCounts();
-  const labels: Record<'all' | 'public' | 'followers' | 'mine' | 'meetups', string> = {
+  const labels: Record<'all' | 'public' | 'followers' | 'mine' | 'meetups' | 'live', string> = {
     all: `All (${counts.all})`,
+    live: `Live (${counts.live})`,
     public: `${t('publicOpt')} (${counts.pub})`,
     followers: `${t('followersOpt')} (${counts.fol})`,
     mine: `Mine (${counts.mine})`,
@@ -4431,8 +5032,16 @@ function renderTimelineListOnly(queryText = ''): void {
         .includes(q)
   );
 
+  const filteredLiveStreams = getVisibleLiveStreams().filter(
+    (s) =>
+      !q ||
+      `${s.title} ${s.description} ${s.category} ${s.hostName} ${s.hostUsername}`
+        .toLowerCase()
+        .includes(q)
+  );
+
   const filtered =
-    activeFeedFilter === 'meetups'
+    activeFeedFilter === 'meetups' || activeFeedFilter === 'live'
       ? []
       : postsList
           .filter((p) => !isBlockedUid(p.authorUid))
@@ -4449,12 +5058,23 @@ function renderTimelineListOnly(queryText = ''): void {
     void ensureMeetupRsvpsLoaded(filteredMeetups);
   }
 
+  const activeLiveOnly = filteredLiveStreams.filter((s) => s.status === 'live');
+  const showLiveHere = activeFeedFilter === 'live' || (activeFeedFilter === 'all' && activeLiveOnly.length > 0);
   const showMeetupsHere = activeFeedFilter === 'meetups' || (activeFeedFilter === 'all' && filteredMeetups.length > 0);
+  const liveSig = showLiveHere ? getLiveStreamsSignature(activeFeedFilter === 'live' ? filteredLiveStreams : activeLiveOnly) : '';
   const meetupsSig = showMeetupsHere ? getMeetupsSignature(filteredMeetups) : '';
-  const nextSig = `${getPostsListSignature(filtered, `${activeFeedFilter}:${q}:${timelineVisitPrevSec}`)}::M:${meetupsSig}`;
+  const nextSig = `${getPostsListSignature(filtered, `${activeFeedFilter}:${q}:${timelineVisitPrevSec}`)}::M:${meetupsSig}::L:${liveSig}`;
   if (listEl.dataset.sig === nextSig) return;
   if (hasActiveVideoPlayback(listEl)) return;
   listEl.dataset.sig = nextSig;
+
+  if (activeFeedFilter === 'live') {
+    listEl.innerHTML = filteredLiveStreams.length
+      ? filteredLiveStreams.map((s) => renderLiveStreamCardHtml(s)).join('')
+      : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg></div><h2>${currentUser ? 'No live streams yet' : 'Sign in to watch &amp; host live streams'}</h2><p>${currentUser ? 'Tap Go Live to start a student study session, class, workshop, or creator Q&amp;A.' : 'Live classes, study rooms, and creator broadcasts appear after signing in with Google.'}</p></div>`;
+    bindLiveStreamCardActions(listEl);
+    return;
+  }
 
   if (activeFeedFilter === 'meetups') {
     listEl.innerHTML = filteredMeetups.length
@@ -4464,16 +5084,20 @@ function renderTimelineListOnly(queryText = ''): void {
     return;
   }
 
+  const liveHtml = showLiveHere
+    ? activeLiveOnly.slice(0, 2).map((s) => renderLiveStreamCardHtml(s)).join('')
+    : '';
   const meetupsHtml = showMeetupsHere
     ? filteredMeetups.slice(0, 3).map((m) => renderMeetupCardHtml(m)).join('')
     : '';
   const postsHtml = filtered.map((p) => renderPostCardHtml(p, true)).join('');
 
   listEl.innerHTML =
-    meetupsHtml || postsHtml
-      ? `${meetupsHtml}${postsHtml}`
+    liveHtml || meetupsHtml || postsHtml
+      ? `${liveHtml}${meetupsHtml}${postsHtml}`
       : `<div class="empty"><div class="empty-icon"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h10M7 17h6"/></svg></div><h2>${currentUser ? 'No posts yet' : 'Sign in to view Timeline'}</h2><p>${currentUser ? 'Share a public or followers-only update, photo, or video.' : 'Timeline posts load after signing in with Google.'}</p></div>`;
 
+  bindLiveStreamCardActions(listEl);
   bindMeetupCardActions(listEl);
   bindPostCardActions(listEl);
 }
@@ -4490,6 +5114,7 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
   contentEl.innerHTML = `
     <h2 style="font-size:19px;margin:2px 0 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">${escapeHtml(t('timelineTitle'))}
       <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn live-go-btn" id="timeline-go-live-btn"><span class="live-stream-dot is-live" aria-hidden="true"></span>Go Live</button>
         <button type="button" class="btn ${feedMode === 'autoplay' ? 'is-active' : ''}" id="timeline-autoplay-toggle" aria-pressed="${feedMode === 'autoplay' ? 'true' : 'false'}" title="Toggle video Auto-Play or Data Saver">${feedMode === 'autoplay' ? 'Auto-Play' : 'Data Saver'}</button>
         <button type="button" class="btn" id="timeline-host-meetup-btn" style="padding:6px 11px;font-size:12px">+ Meetup</button>
         <button class="icon-btn" id="timeline-refresh" aria-label="Refresh">
@@ -4497,8 +5122,9 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
         </button>
       </span>
     </h2>
-    <div class="profile-tabs" style="margin-bottom:14px;gap:14px;flex-wrap:wrap">
+    <div class="profile-tabs" style="margin-bottom:14px;gap:16px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch">
       <button class="${activeFeedFilter === 'all' ? 'selected' : ''}" data-feed-filter="all">All (${counts.all})</button>
+      <button class="${activeFeedFilter === 'live' ? 'selected' : ''}" data-feed-filter="live">Live (${counts.live})</button>
       <button class="${activeFeedFilter === 'public' ? 'selected' : ''}" data-feed-filter="public">${escapeHtml(t('publicOpt'))} (${counts.pub})</button>
       <button class="${activeFeedFilter === 'followers' ? 'selected' : ''}" data-feed-filter="followers">${escapeHtml(t('followersOpt'))} (${counts.fol})</button>
       <button class="${activeFeedFilter === 'mine' ? 'selected' : ''}" data-feed-filter="mine">Mine (${counts.mine})</button>
@@ -4664,6 +5290,10 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
     } else {
       toast('Auto-Play on — visible videos start muted');
     }
+  });
+
+  document.getElementById('timeline-go-live-btn')?.addEventListener('click', () => {
+    openGoLiveModal();
   });
 
   document.getElementById('timeline-host-meetup-btn')?.addEventListener('click', () => {
@@ -9913,6 +10543,9 @@ onAuthStateChanged(auth, async (user) => {
     myPostsCache = [];
     followerPostsCache = [];
     meetupsList = [];
+    liveStreamsList = [];
+    publicLiveStreamsCache = [];
+    myLiveStreamsCache = [];
     publicMeetupsCache = [];
     myMeetupsCache = [];
     incomingRequestsList = [];

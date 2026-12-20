@@ -327,6 +327,54 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "connected", "accountEmail", "accountName", "includeProfileAndSettings", "includePosts", "includeVideos", "lastPostsBackedUp", "lastVideosBackedUp", "updatedAt"]
+    },
+    "LiveStream": {
+      "title": "LiveStream",
+      "description": "Live study session, class, workshop, or creator broadcast room.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "hostUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "category": { "type": "string", "enum": ["Students & Study", "Lecture / Class", "Workshop / Tutorial", "Tech & Coding", "Community Q&A", "Creator Live", "Business & Pitch", "Health & Wellness", "General"] },
+        "streamUrl": { "type": "string", "minLength": 0, "maxLength": 512, "pattern": "^(|https://.+)$" },
+        "startsAtIso": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["live", "scheduled", "ended"] },
+        "visibility": { "type": "string", "enum": ["public", "followers"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "hostName", "hostUsername", "title", "description", "category", "status", "visibility", "createdAt", "updatedAt"]
+    },
+    "LiveStreamMessage": {
+      "title": "LiveStreamMessage",
+      "description": "Real-time chat or student question inside a live stream room.",
+      "type": "object",
+      "properties": {
+        "streamId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "authorUsername": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "kind": { "type": "string", "enum": ["chat", "question"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["streamId", "authorUid", "authorName", "authorUsername", "text", "kind", "createdAt"]
+    },
+    "LiveStreamViewer": {
+      "title": "LiveStreamViewer",
+      "description": "Active viewer presence marker inside a live stream room.",
+      "type": "object",
+      "properties": {
+        "streamId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 15, "pattern": "^[a-z0-9]{2,15}$" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["streamId", "uid", "name", "username", "joinedAt"]
     }
   },
   "firestore": {
@@ -417,6 +465,18 @@
     "/driveBackups/{userId}": {
       "schema": { "$ref": "#/entities/DriveBackupState" },
       "description": "Durable owner-only Google Drive connection summary and backup history."
+    },
+    "/liveStreams/{streamId}": {
+      "schema": { "$ref": "#/entities/LiveStream" },
+      "description": "Live study sessions, classes, workshops, and creator broadcasts."
+    },
+    "/liveStreams/{streamId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/LiveStreamMessage" },
+      "description": "Real-time chat and student Q&A messages inside a live stream."
+    },
+    "/liveStreams/{streamId}/viewers/{userId}": {
+      "schema": { "$ref": "#/entities/LiveStreamViewer" },
+      "description": "Active viewer presence records inside a live stream."
     }
   }
 }
