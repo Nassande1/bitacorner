@@ -348,6 +348,31 @@ export function setVideoR2ObjectKey(videoId: string, r2ObjectKey: string): Video
   return meta;
 }
 
+export function listCompleteVideosMissingR2(): VideoMetadata[] {
+  const pending: VideoMetadata[] = [];
+  try {
+    const root = ensureStorageRoot();
+    for (const entry of fs.readdirSync(root)) {
+      if (!entry.endsWith('.meta.json')) continue;
+      const videoId = entry.slice(0, -'.meta.json'.length);
+      if (!isValidVideoId(videoId)) continue;
+      const meta = readMetaSync(videoId);
+      if (!meta || !meta.complete || meta.r2ObjectKey) continue;
+      try {
+        const stat = fs.statSync(dataPathForVideo(videoId));
+        if (stat.isFile() && stat.size > 0) {
+          pending.push(meta);
+        }
+      } catch {
+        // Skip metadata entries whose local binary is already gone
+      }
+    }
+  } catch {
+    // Non-fatal scan failure
+  }
+  return pending.sort((a, b) => a.createdAtMs - b.createdAtMs);
+}
+
 export function deleteVideoByOwner(videoId: string, ownerUid: string): 'deleted' | 'not_found' | 'forbidden' {
   const meta = getVideoMetaById(videoId);
   if (!meta) return 'not_found';

@@ -72,6 +72,7 @@ import {
   getVideoMetaById,
   initVideoUploadSession,
   isValidVideoId,
+  listCompleteVideosMissingR2,
   resolveAllowedVideoMime,
   setVideoDriveFileId,
   setVideoR2ObjectKey,
@@ -1241,6 +1242,71 @@ app.get(
 );
 
 // 6b. Cloudflare R2 Media Storage (bucket: bitacorner-media, folder: uploads)
+const R2_AUTO_SYNC_INTERVAL_MS = 5 * 60_000;
+const r2SyncState: {
+  running: boolean;
+  lastSyncAtIso: string | null;
+  lastSyncedCount: number;
+  lastFailedCount: number;
+  lastError: string | null;
+} = {
+  running: false,
+  lastSyncAtIso: null,
+  lastSyncedCount: 0,
+  lastFailedCount: 0,
+  lastError: null,
+};
+
+async function runR2AutoSync(): Promise<{
+  skipped?: string;
+  synced: number;
+  failed: number;
+  pending: number;
+}> {
+  const cfg = getR2Config();
+  if (!cfg.configured) {
+    return { skipped: 'not_configured', synced: 0, failed: 0, pending: listCompleteVideosMissingR2().length };
+  }
+  if (r2SyncState.running) {
+    return { skipped: 'already_running', synced: 0, failed: 0, pending: listCompleteVideosMissingR2().length };
+  }
+
+  r2SyncState.running = true;
+  let synced = 0;
+  let failed = 0;
+  let lastError: string | null = null;
+  try {
+    const pending = listCompleteVideosMissingR2();
+    for (const meta of pending) {
+      try {
+        const videoFilePath = dataPathForVideo(meta.videoId);
+        const stat = await fs.promises.stat(videoFilePath);
+        if (!stat.isFile() || stat.size <= 0) continue;
+        const key = buildR2ObjectKey(cfg.folderPrefix, `${meta.videoId}_${meta.fileName}`, meta.mimeType);
+        await uploadFileToR2({
+          config: cfg,
+          objectKey: key,
+          filePath: videoFilePath,
+          mimeType: meta.mimeType || 'video/mp4',
+          totalBytes: stat.size,
+        });
+        setVideoR2ObjectKey(meta.videoId, key);
+        synced += 1;
+      } catch (err) {
+        failed += 1;
+        lastError = err instanceof Error ? err.message.slice(0, 160) : 'R2 sync upload failed';
+      }
+    }
+    r2SyncState.lastSyncAtIso = new Date().toISOString();
+    r2SyncState.lastSyncedCount = synced;
+    r2SyncState.lastFailedCount = failed;
+    r2SyncState.lastError = lastError;
+    return { synced, failed, pending: listCompleteVideosMissingR2().length };
+  } finally {
+    r2SyncState.running = false;
+  }
+}
+
 app.get('/api/r2/status', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const cfg = getR2Config();
@@ -1250,7 +1316,26 @@ app.get('/api/r2/status', (_req, res) => {
     folderPrefix: cfg.folderPrefix,
     publicUrlConfigured: Boolean(cfg.publicBaseUrl),
     missing: cfg.missing,
+    autoSync: {
+      enabled: cfg.configured,
+      intervalSec: Math.round(R2_AUTO_SYNC_INTERVAL_MS / 1000),
+      running: r2SyncState.running,
+      pendingCount: listCompleteVideosMissingR2().length,
+      lastSyncAtIso: r2SyncState.lastSyncAtIso,
+      lastSyncedCount: r2SyncState.lastSyncedCount,
+      lastFailedCount: r2SyncState.lastFailedCount,
+      lastError: r2SyncState.lastError,
+    },
   });
+});
+
+app.post('/api/r2/sync-now', requireFirebaseUser, requireAdminUser, async (req: AuthenticatedRequest, res) => {
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const result = await runR2AutoSync();
+  res.json({ ok: result.failed === 0 && result.skipped !== 'not_configured', ...result });
 });
 
 app.post('/api/r2/presign-upload', requireFirebaseUser, (req: AuthenticatedRequest, res) => {
@@ -2243,6 +2328,16 @@ async function startServer() {
   }
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
+    if (getR2Config().configured) {
+      const bootTimer = setTimeout(() => {
+        void runR2AutoSync().catch(() => undefined);
+      }, 15_000);
+      bootTimer.unref();
+      const syncTimer = setInterval(() => {
+        void runR2AutoSync().catch(() => undefined);
+      }, R2_AUTO_SYNC_INTERVAL_MS);
+      syncTimer.unref();
+    }
   });
 }
 
