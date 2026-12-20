@@ -454,7 +454,7 @@ textarea {
     padding: 0 26px;
   }
 
-  .topbar > .brand {
+  .topbar-left > .brand {
     display: none;
   }
 
@@ -4626,6 +4626,127 @@ body {
   color: #2f5544;
   font-size: 11px;
   line-height: 1.4;
+}
+
+.topbar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.landing-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.live-indicator {
+  border: 0;
+  background: transparent;
+  padding: 6px 8px;
+  min-height: 40px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0b6e4f;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.live-indicator:hover {
+  background: rgba(18, 185, 129, 0.08);
+}
+
+.live-indicator:focus-visible {
+  outline: 2px solid #12b981;
+  outline-offset: 2px;
+}
+
+.live-indicator-dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #12b981;
+  flex: none;
+}
+
+.live-indicator[data-state='live'] .live-indicator-dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid rgba(18, 185, 129, 0.55);
+  animation: live-dot-pulse 2s ease-out infinite;
+}
+
+.live-indicator[data-state='checking'] {
+  color: #5b6962;
+}
+
+.live-indicator[data-state='checking'] .live-indicator-dot {
+  background: #8a9790;
+}
+
+.live-indicator[data-state='reconnecting'] {
+  color: #9a5c00;
+}
+
+.live-indicator[data-state='reconnecting'] .live-indicator-dot {
+  background: #d98218;
+}
+
+.live-indicator[data-state='offline'] {
+  color: #b43434;
+}
+
+.live-indicator[data-state='offline'] .live-indicator-dot {
+  background: #c93b3b;
+}
+
+@keyframes live-dot-pulse {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.9;
+  }
+  75%,
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  .topbar-left {
+    gap: 4px;
+  }
+
+  #topbar-live-indicator {
+    padding: 6px;
+    min-width: 32px;
+    justify-content: center;
+  }
+
+  #topbar-live-indicator .live-indicator-label {
+    display: none;
+  }
+
+  .landing-topbar-actions {
+    gap: 6px;
+  }
+
+  #landing-live-indicator {
+    font-size: 12px;
+    padding: 6px 4px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

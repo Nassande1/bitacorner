@@ -226,6 +226,10 @@ import {
   setVideoFeedPlaybackMode,
 } from './videoUploadUtils';
 import {
+  deriveLiveIndicatorView,
+  type LiveConnectionState,
+} from './liveIndicator';
+import {
   CHAT_REACTION_EMOJIS,
   CHAT_TONES,
   CHAT_WALLPAPERS,
@@ -1506,6 +1510,79 @@ function openPwaInstallModal(): void {
   document.getElementById('pwa-guide-close')?.addEventListener('click', closeModal);
 }
 
+let liveConnectionState: LiveConnectionState =
+  typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'checking';
+let liveProbeTimer: number | undefined;
+let liveProbeInFlight = false;
+
+function getActiveMembersCount(): number {
+  if (!currentUser) return 0;
+  let count = 0;
+  for (const p of publicProfiles) {
+    if (getPresenceInfo(p).dotClass === 'online') count += 1;
+  }
+  return count;
+}
+
+function getCurrentLiveIndicatorView() {
+  return deriveLiveIndicatorView({
+    connectionState: liveConnectionState,
+    activeMembersCount: getActiveMembersCount(),
+    isSignedIn: Boolean(currentUser),
+  });
+}
+
+function syncLiveIndicatorElements(): void {
+  const view = getCurrentLiveIndicatorView();
+  document.querySelectorAll<HTMLButtonElement>('[data-live-indicator]').forEach((btn) => {
+    btn.dataset.state = view.state;
+    btn.setAttribute('aria-label', view.ariaLabel);
+    btn.title = view.toastMessage;
+    const labelEl = btn.querySelector<HTMLElement>('.live-indicator-label');
+    if (labelEl) {
+      labelEl.textContent = btn.id === 'topbar-live-indicator' ? view.label : view.shortLabel;
+    }
+  });
+}
+
+async function checkLiveConnection(force = false): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    liveConnectionState = 'offline';
+    syncLiveIndicatorElements();
+    return;
+  }
+  if (liveProbeInFlight && !force) return;
+  liveProbeInFlight = true;
+  if (force) {
+    liveConnectionState = 'checking';
+    syncLiveIndicatorElements();
+  }
+  try {
+    const ok = await warmBackendHealth(force);
+    liveConnectionState =
+      typeof navigator !== 'undefined' && navigator.onLine === false
+        ? 'offline'
+        : ok
+        ? 'live'
+        : 'reconnecting';
+  } catch {
+    liveConnectionState =
+      typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting';
+  } finally {
+    liveProbeInFlight = false;
+    syncLiveIndicatorElements();
+  }
+}
+
+function bindLiveIndicatorButton(btn: HTMLButtonElement | null): void {
+  if (!btn || btn.dataset.liveBound === '1') return;
+  btn.dataset.liveBound = '1';
+  btn.addEventListener('click', async () => {
+    await checkLiveConnection(true);
+    toast(getCurrentLiveIndicatorView().toastMessage);
+  });
+}
+
 function renderTopbar(titleOverride?: string): void {
   if (titleOverride) {
     topbarEl.innerHTML = `<button class="icon-btn" id="topbar-back" aria-label="Back">←</button><b style="margin-right:auto;margin-left:18px">${escapeHtml(titleOverride)}</b>`;
@@ -1519,8 +1596,15 @@ function renderTopbar(titleOverride?: string): void {
   const hasUnread = visibleNotifications().some((n) => !n.read);
   const pwa = getPwaInstallState();
   const showInstallBtn = !pwa.isInstalled;
+  const liveView = getCurrentLiveIndicatorView();
   topbarEl.innerHTML = `
-    <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
+    <div class="topbar-left">
+      <div class="brand"><span class="brandmark">B</span>Bitacorner</div>
+      <button type="button" class="live-indicator" id="topbar-live-indicator" data-live-indicator data-state="${liveView.state}" aria-label="${escapeHtml(liveView.ariaLabel)}" title="${escapeHtml(liveView.toastMessage)}">
+        <span class="live-indicator-dot" aria-hidden="true"></span>
+        <span class="live-indicator-label">${escapeHtml(liveView.label)}</span>
+      </button>
+    </div>
     <div class="top-actions" style="align-items:center">
       ${
         showInstallBtn
@@ -1539,6 +1623,7 @@ function renderTopbar(titleOverride?: string): void {
       </button>
     </div>`;
 
+  bindLiveIndicatorButton(document.getElementById('topbar-live-indicator') as HTMLButtonElement | null);
   document.getElementById('topbar-pwa-install')?.addEventListener('click', () => {
     openPwaInstallModal();
   });
@@ -9425,6 +9510,7 @@ function runOneSecondLiveTick(): void {
   if (document.visibilityState !== 'visible' || !currentUser) return;
   autoReloadTickCount += 1;
   maybeTouchPresence(false);
+  if (autoReloadTickCount % 5 === 0) syncLiveIndicatorElements();
   void processDueScheduledMessages();
 
   if (pointerDownActive || Date.now() - lastPointerUpMs < 400 || Date.now() < scrollActivityUntilMs) {
@@ -9706,9 +9792,27 @@ syncActiveTabChrome(activeTab);
 renderTopbar();
 void renderCurrentView();
 
+bindLiveIndicatorButton(document.getElementById('landing-live-indicator') as HTMLButtonElement | null);
+syncLiveIndicatorElements();
+void checkLiveConnection(false);
+if (liveProbeTimer !== undefined) window.clearInterval(liveProbeTimer);
+liveProbeTimer = window.setInterval(() => {
+  if (document.visibilityState === 'visible') {
+    void checkLiveConnection(false);
+  }
+}, 30_000);
+window.addEventListener('online', () => {
+  void checkLiveConnection(true);
+});
+window.addEventListener('offline', () => {
+  liveConnectionState = 'offline';
+  syncLiveIndicatorElements();
+});
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     maybeTouchPresence(false);
+    void checkLiveConnection(false);
     if (activeChat && currentUser) {
       markChatAsRead(activeChat);
     }
