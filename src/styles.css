@@ -5662,6 +5662,140 @@ body {
   color: var(--muted);
 }
 
+.instant-meet-modal {
+  display: grid;
+  gap: 12px;
+  text-align: left;
+}
+
+.instant-meet-modal h2 {
+  margin: 0;
+  font-size: 19px;
+}
+
+.instant-meet-lead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.instant-meet-field {
+  display: grid;
+  gap: 6px;
+}
+
+.instant-meet-field label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.instant-meet-field input {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.instant-meet-link-box {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface-tint);
+  border: 1px solid #b7e4d0;
+}
+
+.instant-meet-url-input {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid #cdebe0;
+  border-radius: 10px;
+  padding: 10px 11px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--emerald-dark);
+  background: #ffffff;
+  resize: none;
+  word-break: break-all;
+  overflow: hidden;
+}
+
+.instant-meet-copy-btn {
+  border-color: #96d8be;
+  color: var(--emerald-dark);
+  background: #ffffff;
+  font-weight: 700;
+}
+
+.instant-meet-copy-btn:hover {
+  background: #ecfaf4;
+}
+
+.instant-meet-link-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.instant-meet-actions {
+  display: grid;
+  gap: 8px;
+}
+
+.instant-meet-actions .btn,
+.instant-meet-link-row .btn {
+  min-height: 44px;
+  width: 100%;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.instant-meet-secondary-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.instant-meet-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.instant-meet-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--emerald-dark);
+  background: var(--surface-tint);
+  border: 1px solid #b7e4d0;
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+#landing-instant-meet-btn {
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-weight: 700;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -88,6 +88,8 @@ export interface WorkspaceUiContext {
   confirmAction: (params: WorkspaceConfirmParams) => void;
   onBack: () => void;
   titleLabel: string;
+  onOpenInstantMeeting?: () => void;
+  isAdmin?: boolean;
 }
 
 const SERVICE_TABS: readonly WorkspaceServiceTab[] = [
@@ -136,13 +138,20 @@ function defaultDateTimeRange(): { start: string; end: string } {
 export async function renderWorkspaceHub(ctx: WorkspaceUiContext): Promise<void> {
   const esc = ctx.escapeHtml;
   const connected = isWorkspaceConnected();
+  const visibleTabs = ctx.isAdmin
+    ? SERVICE_TABS
+    : SERVICE_TABS.filter((tab) => tab !== 'Drive');
+
+  if (!ctx.isAdmin && activeServiceTab === 'Drive') {
+    activeServiceTab = 'Tasks';
+  }
 
   const headerHtml = `
     <div class="subpage-header">
       <button class="icon-btn" id="ws-back-btn" aria-label="Back">←</button>
       <div class="subpage-header-title">
         <b>${esc(ctx.titleLabel)}</b>
-        <small>Tasks · Calendar · Drive · Docs · Sheets · Slides · Forms · Meet · Contacts · Gmail · Classroom · Chat</small>
+        <small>${visibleTabs.join(' · ')}</small>
       </div>
       ${connected ? `<button class="btn btn-compact" id="ws-lock-btn">Lock Token</button>` : ''}
     </div>
@@ -159,18 +168,26 @@ export async function renderWorkspaceHub(ctx: WorkspaceUiContext): Promise<void>
         }
         <div class="member">
           <div class="notice">
-            Connect your Google Account to work directly with your Tasks, Calendar, Drive files, Docs, Slides, Forms, Meet rooms, Contacts, Gmail, Classroom courses, and Chat spaces. Your Workspace token stays strictly in memory for this session only.
+            Connect your Google Account to work directly with your Tasks, Calendar, Docs, Slides, Forms, Meet rooms, Contacts, Gmail, Classroom courses, and Chat spaces. Your Workspace token stays strictly in memory for this session only.
           </div>
-          <div style="margin-top:14px;display:flex;justify-content:flex-start">
+          <div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
             ${renderOfficialGoogleSignInMarkup('ws-google-signin-btn')}
+            ${
+              ctx.onOpenInstantMeeting
+                ? `<button type="button" class="btn" id="ws-instant-meet-btn" style="min-height:44px">Create Meeting Link (No Sign-In)</button>`
+                : ''
+            }
           </div>
           <p class="subnote" style="margin-top:12px">
-            Note: Google Keep is restricted to enterprise Workspace domains with admin delegation, so quick notes here save to Google Drive or Google Docs. Google Chat requires a Workspace business account & configured Chat app.
+            Note: Google Keep is restricted to enterprise Workspace domains with admin delegation, so quick notes here save to Google Docs. Google Chat requires a Workspace business account & configured Chat app.
           </p>
         </div>
       </div>
     `;
     document.getElementById('ws-back-btn')?.addEventListener('click', ctx.onBack);
+    document.getElementById('ws-instant-meet-btn')?.addEventListener('click', () => {
+      ctx.onOpenInstantMeeting?.();
+    });
     document.getElementById('ws-google-signin-btn')?.addEventListener('click', async () => {
       workspaceErrorBanner = '';
       try {
@@ -188,7 +205,7 @@ export async function renderWorkspaceHub(ctx: WorkspaceUiContext): Promise<void>
 
   const tabsHtml = `
     <div class="ws-tabs-bar" role="tablist" aria-label="Workspace services">
-      ${SERVICE_TABS.map(
+      ${visibleTabs.map(
         (tab) =>
           `<button type="button" class="ws-service-btn ${tab === activeServiceTab ? 'active' : ''}" data-ws-tab="${tab}">${tab}</button>`
       ).join('')}
@@ -444,6 +461,10 @@ async function renderActiveServiceContent(
     }
 
     case 'Drive': {
+      if (!ctx.isAdmin) {
+        bodyEl.innerHTML = `<div class="subnote" style="padding:14px 0">Select a service tab above to get started.</div>`;
+        return;
+      }
       const files: WorkspaceDriveFile[] = await listDriveFiles({ pageSize: 15 });
       bodyEl.innerHTML = `
         <div class="ws-card">
@@ -892,8 +913,15 @@ async function renderActiveServiceContent(
       bodyEl.innerHTML = `
         <div class="ws-card">
           <div style="font-weight:750;font-size:13px;margin-bottom:6px">Instant Google Meet Room</div>
-          <p class="subnote" style="margin-top:0">Create a dedicated Google Meet video space to share with Bitacorner members.</p>
-          <button type="button" class="btn primary" id="ws-meet-create-btn">Create Google Meet Space</button>
+          <p class="subnote" style="margin-top:0">Create a dedicated Google Meet video space to share with Bitacorner members, or generate a no-sign-in link right away.</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <button type="button" class="btn primary" id="ws-meet-create-btn">Create Google Meet Space</button>
+            ${
+              ctx.onOpenInstantMeeting
+                ? `<button type="button" class="btn" id="ws-meet-instant-btn">Instant Link (No Sign-In)</button>`
+                : ''
+            }
+          </div>
           ${
             lastCreatedMeet
               ? `<div style="margin-top:12px;background:#f4fbf8;border:1px solid #cdebe0;border-radius:10px;padding:11px;font-size:12px">
@@ -905,6 +933,9 @@ async function renderActiveServiceContent(
         </div>
       `;
 
+      document.getElementById('ws-meet-instant-btn')?.addEventListener('click', () => {
+        ctx.onOpenInstantMeeting?.();
+      });
       document.getElementById('ws-meet-create-btn')?.addEventListener('click', () => {
         ctx.confirmAction({
           title: 'Create Google Meet Space?',

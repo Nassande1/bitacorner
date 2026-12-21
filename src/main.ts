@@ -61,6 +61,11 @@ import {
   type WorkspaceServiceTab,
 } from './workspaceUi';
 import {
+  buildMeetingShareText,
+  createInstantMeeting,
+  isValidInstantMeetingUrl,
+} from './meetingLinkUtils';
+import {
   getBackgroundPushActive,
   getPwaInstallState,
   initPwaSupport,
@@ -794,6 +799,179 @@ function ensureWorkspaceConnected(
       toast(err instanceof Error ? err.message : 'Unable to connect Google Workspace.');
     }
   });
+}
+
+function openInstantMeetingModal(options?: {
+  initialTitle?: string;
+  onSendToChat?: (url: string, title: string) => Promise<void>;
+  sendToChatLabel?: string;
+  onUseGoogleMeet?: () => void;
+}): void {
+  let current = createInstantMeeting(options?.initialTitle || '');
+  const hasNativeShare =
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  openModal(`
+    <div class="instant-meet-modal">
+      <div class="instant-meet-badge">No sign-in needed</div>
+      <h2>Create Meeting Link</h2>
+      <p class="instant-meet-lead">
+        Share this free video room link with anyone — they can join right from their phone or computer without signing in.
+      </p>
+
+      <div class="instant-meet-field">
+        <label for="instant-meet-title-input">Meeting name (optional)</label>
+        <input
+          id="instant-meet-title-input"
+          type="text"
+          maxlength="60"
+          placeholder="e.g. Team Check-in or Family Call"
+          value="${escapeHtml(current.title)}"
+          autocomplete="off"
+        >
+      </div>
+
+      <div class="instant-meet-link-box">
+        <label for="instant-meet-url-input" style="font-size:12px;font-weight:700;color:var(--emerald-dark)">Your meeting link</label>
+        <textarea
+          id="instant-meet-url-input"
+          class="instant-meet-url-input"
+          rows="2"
+          readonly
+          aria-label="Generated meeting link"
+        >${escapeHtml(current.url)}</textarea>
+        <div class="instant-meet-link-row">
+          <button type="button" class="btn instant-meet-copy-btn" id="instant-meet-copy-btn">Copy Link</button>
+          <button type="button" class="btn" id="instant-meet-share-btn">${hasNativeShare ? 'Share Link' : 'Copy Invite'}</button>
+        </div>
+      </div>
+
+      <div class="instant-meet-actions">
+        ${
+          options?.onSendToChat
+            ? `<button type="button" class="btn primary" id="instant-meet-send-chat-btn">${escapeHtml(options.sendToChatLabel || 'Send in Chat')}</button>`
+            : ''
+        }
+        <a
+          id="instant-meet-open-link"
+          class="btn ${options?.onSendToChat ? '' : 'primary'}"
+          href="${escapeHtml(current.url)}"
+          target="_blank"
+          rel="noopener noreferrer"
+        >Open Meeting Room</a>
+      </div>
+
+      <div class="instant-meet-secondary-row">
+        <button type="button" class="btn btn-compact" id="instant-meet-regen-btn" style="min-height:40px">New Link</button>
+        ${
+          options?.onUseGoogleMeet
+            ? `<button type="button" class="btn btn-compact" id="instant-meet-google-btn" style="min-height:40px">Use Google Meet</button>`
+            : `<button type="button" class="btn btn-compact" id="instant-meet-close-btn" style="min-height:40px">Done</button>`
+        }
+      </div>
+
+      <p class="instant-meet-note">
+        Hosted on free Jitsi Meet rooms so guests never need a Google account or app login.
+      </p>
+    </div>
+  `);
+
+  const titleInput = document.getElementById('instant-meet-title-input') as HTMLInputElement | null;
+  const urlInput = document.getElementById('instant-meet-url-input') as HTMLTextAreaElement | null;
+  const openLink = document.getElementById('instant-meet-open-link') as HTMLAnchorElement | null;
+  const copyBtn = document.getElementById('instant-meet-copy-btn') as HTMLButtonElement | null;
+  const shareBtn = document.getElementById('instant-meet-share-btn') as HTMLButtonElement | null;
+  const regenBtn = document.getElementById('instant-meet-regen-btn') as HTMLButtonElement | null;
+  const sendChatBtn = document.getElementById('instant-meet-send-chat-btn') as HTMLButtonElement | null;
+  const googleBtn = document.getElementById('instant-meet-google-btn') as HTMLButtonElement | null;
+  const closeBtn = document.getElementById('instant-meet-close-btn') as HTMLButtonElement | null;
+
+  const getActiveTitle = () => (titleInput?.value || '').replace(/\s+/g, ' ').trim();
+  const syncDisplay = () => {
+    if (urlInput) urlInput.value = current.url;
+    if (openLink && isValidInstantMeetingUrl(current.url)) {
+      openLink.href = current.url;
+    }
+  };
+
+  urlInput?.addEventListener('click', () => {
+    urlInput.select();
+  });
+
+  titleInput?.addEventListener('input', () => {
+    const activeTitle = getActiveTitle();
+    current = {
+      ...current,
+      title: activeTitle,
+      shareText: buildMeetingShareText(current.url, activeTitle),
+    };
+  });
+
+  regenBtn?.addEventListener('click', () => {
+    current = createInstantMeeting(getActiveTitle());
+    syncDisplay();
+    if (copyBtn) copyBtn.textContent = 'Copy Link';
+    toast('New meeting link created');
+  });
+
+  copyBtn?.addEventListener('click', async () => {
+    const ok = await copyTextUniversal(current.url);
+    if (ok) {
+      if (copyBtn) copyBtn.textContent = 'Copied!';
+      toast('Meeting link copied');
+      window.setTimeout(() => {
+        if (copyBtn) copyBtn.textContent = 'Copy Link';
+      }, 1800);
+    } else {
+      urlInput?.focus();
+      urlInput?.select();
+      toast('Select and copy the link above');
+    }
+  });
+
+  shareBtn?.addEventListener('click', async () => {
+    const activeTitle = getActiveTitle();
+    const shareText = buildMeetingShareText(current.url, activeTitle);
+    if (hasNativeShare) {
+      try {
+        await navigator.share({
+          title: activeTitle || 'Bitacorner Meeting',
+          text: shareText,
+          url: current.url,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+    const ok = await copyTextUniversal(shareText);
+    toast(ok ? 'Meeting invite copied' : 'Copy the meeting link above');
+  });
+
+  sendChatBtn?.addEventListener('click', async () => {
+    if (!options?.onSendToChat) return;
+    if (!isValidInstantMeetingUrl(current.url)) {
+      toast('Invalid meeting link');
+      return;
+    }
+    sendChatBtn.disabled = true;
+    sendChatBtn.textContent = 'Sending…';
+    try {
+      await options.onSendToChat(current.url, getActiveTitle());
+      closeModal();
+    } catch (err) {
+      sendChatBtn.disabled = false;
+      sendChatBtn.textContent = options.sendToChatLabel || 'Send in Chat';
+      toast(err instanceof Error ? err.message : 'Could not share meeting link');
+    }
+  });
+
+  googleBtn?.addEventListener('click', () => {
+    closeModal();
+    options?.onUseGoogleMeet?.();
+  });
+
+  closeBtn?.addEventListener('click', () => closeModal());
 }
 
 function initials(name?: string | null): string {
@@ -3396,7 +3574,7 @@ function renderSearch(queryText = ''): void {
             ? 'Sign in with Google to unlock live profiles & chat.'
             : !myCategory
             ? `${escapeHtml(t('chooseCategoryTitle'))} — tap to choose where you belong`
-            : `Connected (${escapeHtml(LANGUAGE_LABELS[resolveLanguage()])}) · Google Drive Backup`
+            : `Connected (${escapeHtml(LANGUAGE_LABELS[resolveLanguage()])}) · Manage Profile & Settings`
         }</span>
         <span>›</span>
       </button>
@@ -3442,7 +3620,7 @@ function renderSearch(queryText = ''): void {
         <button type="button" class="ws-service-btn" data-quick-ws="Meet">Meet</button>
         <button type="button" class="ws-service-btn" data-quick-ws="Gmail">Gmail</button>
         <button type="button" class="ws-service-btn" id="quick-maps-shortcut">Meetup Map</button>
-        <button type="button" class="ws-service-btn" id="quick-drive-shortcut">Drive Backup</button>
+        <button type="button" class="ws-service-btn" id="quick-instant-meet-shortcut">Instant Meet</button>
       </div>
       <div class="shareline">
         <button type="button" id="search-invite-friends-btn" style="border:0;background:none;padding:0;font:inherit;font-weight:750;color:#327be8;cursor:pointer">${escapeHtml(t('inviteViaLink'))}</button>
@@ -3577,7 +3755,7 @@ function renderSearch(queryText = ''): void {
     } else if (!publicProfile?.category) {
       openPrimaryCategoryOnboardingModal(true);
     } else {
-      activeAccountSubtab = 'GoogleDrive';
+      activeAccountSubtab = 'Settings';
       void showTab('Account');
     }
   });
@@ -3671,13 +3849,8 @@ function renderSearch(queryText = ''): void {
     activeAccountSubtab = 'Maps';
     void showTab('Account');
   });
-  document.getElementById('quick-drive-shortcut')?.addEventListener('click', () => {
-    if (!currentUser) {
-      requireSignedInModal('manage Google Drive backup');
-      return;
-    }
-    activeAccountSubtab = 'GoogleDrive';
-    void showTab('Account');
+  document.getElementById('quick-instant-meet-shortcut')?.addEventListener('click', () => {
+    openInstantMeetingModal();
   });
   contentEl.querySelectorAll<HTMLButtonElement>('[data-share]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -6705,29 +6878,48 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     });
 
     document.getElementById('chat-create-meet-btn')?.addEventListener('click', () => {
-      ensureWorkspaceConnected(
-        'Connect Google Workspace to create an instant Google Meet room for this chat.',
-        () => {
-          openWorkspaceConfirmModal({
-            title: 'Create & Share Google Meet?',
-            message: `Create a new Google Meet link and share it in "${displayTitle}"?`,
-            confirmLabel: 'Create & Send',
-            onConfirm: async () => {
-              if (!publicProfile) return;
-              const meet = await createMeetSpace();
-              if (!meet.meetingUri) {
-                throw new Error('Google Meet did not return a meeting link.');
-              }
-              await sendChatMessage(
-                chat,
-                publicProfile,
-                `Google Meet link: ${meet.meetingUri}`
-              );
-              toast('Google Meet link shared in chat');
-            },
-          });
-        }
-      );
+      const startGoogleMeetFlow = () => {
+        ensureWorkspaceConnected(
+          'Connect Google Workspace to create an instant Google Meet room for this chat.',
+          () => {
+            openWorkspaceConfirmModal({
+              title: 'Create & Share Google Meet?',
+              message: `Create a new Google Meet link and share it in "${displayTitle}"?`,
+              confirmLabel: 'Create & Send',
+              onConfirm: async () => {
+                if (!publicProfile) return;
+                const meet = await createMeetSpace();
+                if (!meet.meetingUri) {
+                  throw new Error('Google Meet did not return a meeting link.');
+                }
+                await sendChatMessage(
+                  chat,
+                  publicProfile,
+                  `Google Meet link: ${meet.meetingUri}`
+                );
+                toast('Google Meet link shared in chat');
+              },
+            });
+          }
+        );
+      };
+
+      if (!currentUser || !publicProfile) {
+        openInstantMeetingModal({ initialTitle: displayTitle });
+        return;
+      }
+
+      openInstantMeetingModal({
+        initialTitle: displayTitle,
+        sendToChatLabel: 'Send in Chat',
+        onSendToChat: async (url, title) => {
+          if (!publicProfile) return;
+          const prefix = title ? `Meeting "${title}"` : 'Meeting link';
+          await sendChatMessage(chat, publicProfile, `${prefix} (no sign-in needed): ${url}`);
+          toast('Meeting link shared in chat');
+        },
+        onUseGoogleMeet: startGoogleMeetFlow,
+      });
     });
 
     document.getElementById('chat-share-place-btn')?.addEventListener('click', () => {
@@ -9276,25 +9468,8 @@ function openGDriveConfirmModal(params: {
 }
 
 async function renderGoogleDrivePanel(): Promise<void> {
-  if (!currentUser) {
-    contentEl.innerHTML = `
-      <div class="subpage-header">
-        <button class="icon-btn" id="gdrive-back" aria-label="Back">←</button>
-        <div class="subpage-header-title">
-          <b>${escapeHtml(t('gdriveLabel'))}</b>
-          <small>Encrypted personal backup in Google Drive</small>
-        </div>
-      </div>
-      <div style="padding:18px 0">
-        <div class="member">
-          <div class="notice">Sign in with Google first to connect Google Drive and back up your profile, settings, and posts.</div>
-          <div style="margin-top:14px">
-            <button class="btn primary" id="gdrive-signin-btn">${escapeHtml(t('signInGoogle'))}</button>
-          </div>
-        </div>
-      </div>`;
-    document.getElementById('gdrive-back')?.addEventListener('click', () => void renderAccount('Settings'));
-    document.getElementById('gdrive-signin-btn')?.addEventListener('click', () => void handleGoogleLogin());
+  if (!currentUser || !isAdminAccountEmail(currentUser.email, currentUser.emailVerified)) {
+    await renderAccount('Settings');
     return;
   }
 
@@ -9320,8 +9495,41 @@ async function renderGoogleDrivePanel(): Promise<void> {
   const prefs = gdriveStatus.preferences;
   const adminDest = gdriveStatus.adminDestination;
 
+  const r2Status: {
+    configured?: boolean;
+    bucketName?: string;
+    publicUrlConfigured?: boolean;
+    autoSync?: {
+      pendingCount?: number;
+      lastSyncedCount?: number;
+    };
+  } | null = gdriveStatus.isAdmin
+    ? await fetch(apiUrl('/api/r2/status'))
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+    : null;
+
+  if (!gdriveStatus.isAdmin) {
+    await renderAccount('Settings');
+    return;
+  }
+
   const adminSectionHtml = gdriveStatus.isAdmin
     ? `
+      <div class="member" style="margin-top:14px;border:1px solid #b7e4d0;background:var(--surface-tint)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>Central Media Database (Videos · Audio · Images)</b>
+          <span class="subnote" style="font-weight:700;color:${r2Status?.configured ? 'var(--emerald-dark)' : '#9b5208'}">${r2Status?.configured ? 'R2 Connected' : 'Local Disk Fallback'}</span>
+        </div>
+        <p class="subnote" style="margin-top:6px">
+          All member videos, voice notes/audio, and images should be served from central object storage (Cloudflare R2 bucket <code>${escapeHtml(r2Status?.bucketName || 'bitacorner-media')}</code>). Google Drive is reserved strictly for admin backups — never as a public streaming server for users.
+        </p>
+        <div style="margin-top:8px;background:#fff;border:1px solid #d7e8df;border-radius:10px;padding:10px;font-size:12px;color:#3f4b45">
+          <div>R2 storage status: <b>${r2Status?.configured ? 'Configured & Ready' : 'Not configured (using server disk)'}</b></div>
+          ${typeof r2Status?.autoSync?.lastSyncedCount === 'number' ? `<div>Last synced batch: <b>${r2Status.autoSync.lastSyncedCount}</b></div>` : ''}
+          ${typeof r2Status?.autoSync?.pendingCount === 'number' ? `<div>Pending on server disk: <b>${r2Status.autoSync.pendingCount}</b></div>` : ''}
+        </div>
+      </div>
       <div class="member" style="margin-top:14px;border:1px solid #dbe4df">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <b>Administrator Google Drive Destination</b>
@@ -9882,6 +10090,8 @@ async function renderAccount(
       confirmAction: openWorkspaceConfirmModal,
       titleLabel: t('workspaceLabel'),
       onBack: () => void renderAccount('Settings'),
+      onOpenInstantMeeting: () => openInstantMeetingModal(),
+      isAdmin: isAdminAccountEmail(currentUser?.email, currentUser?.emailVerified),
     });
     return;
   }
@@ -10006,8 +10216,12 @@ async function renderAccount(
           }
           <div class="account-row" id="row-workspace"><span class="linkval">${escapeHtml(t('workspaceLabel'))}</span><span><b>Open</b> <span class="arrow">›</span></span></div>
           <div class="account-row" id="row-maps"><span class="linkval">${escapeHtml(t('mapsLabel'))}</span><span><b>Open</b> <span class="arrow">›</span></span></div>
-          <div class="account-row" id="row-gdrive"><span class="label">${escapeHtml(t('gdriveLabel'))}</span><span class="value" id="row-gdrive-status">${currentUser ? 'Checking...' : 'Sign in'}</span><span class="arrow">›</span></div>
-          <div class="account-row" id="row-download-video-zip"><span class="linkval">${escapeHtml(t('downloadServerZip'))}</span><span><b>${escapeHtml(t('downloadBtn'))}</b> <span class="arrow">›</span></span></div>
+          ${
+            isAdminAccountEmail(currentUser?.email, currentUser?.emailVerified)
+              ? `<div class="account-row" id="row-gdrive"><span class="label">Admin Storage</span><span class="value" id="row-gdrive-status">Checking...</span><span class="arrow">›</span></div>
+                 <div class="account-row" id="row-download-video-zip"><span class="linkval">${escapeHtml(t('downloadServerZip'))}</span><span><b>${escapeHtml(t('downloadBtn'))}</b> <span class="arrow">›</span></span></div>`
+              : ''
+          }
           <div class="account-row no-border" id="row-language"><span class="label">${escapeHtml(t('languageLabel'))}</span><span class="value">${escapeHtml(LANGUAGE_LABELS[langPref])}</span><span class="arrow">›</span></div>
         </section>
         <section class="settings-group">
@@ -10027,14 +10241,16 @@ async function renderAccount(
         }
       </div>`;
 
-    if (currentUser) {
+    if (currentUser && isAdminAccountEmail(currentUser.email, currentUser.emailVerified)) {
       void getGoogleDriveStatus().then((st) => {
         const el = document.getElementById('row-gdrive-status');
         if (!el) return;
-        if (st.connected) {
-          el.textContent = st.sessionActive ? 'Connected' : 'Saved (Tap to Sync)';
+        if (st.adminDestination?.connected) {
+          el.textContent = st.adminDestination.enabled ? 'Admin Connected' : 'Verify Schema';
+        } else if (st.connected) {
+          el.textContent = st.sessionActive ? 'Connected' : 'Saved';
         } else {
-          el.textContent = 'Ready';
+          el.textContent = 'Admin Setup';
         }
       });
     }
@@ -10739,6 +10955,12 @@ document.getElementById('landing-bottom-preview')?.addEventListener('click', () 
 });
 document.getElementById('landing-install-btn')?.addEventListener('click', () => {
   openPwaInstallModal();
+});
+document.getElementById('landing-instant-meet-btn')?.addEventListener('click', () => {
+  openInstantMeetingModal();
+});
+document.getElementById('aside-instant-meet-btn')?.addEventListener('click', () => {
+  openInstantMeetingModal();
 });
 document.getElementById('aside-install-btn')?.addEventListener('click', () => {
   openPwaInstallModal();
