@@ -261,6 +261,7 @@ import {
   buildLiveStreamJoinUrl,
   formatLiveElapsed,
   getLiveStreamStatusLabel,
+  getStreamSourceDetails,
   isValidLiveStreamHttpsUrl,
   parseLiveStreamSource,
   sortLiveStreams,
@@ -4956,12 +4957,13 @@ function openGoLiveModal(): void {
       <label class="field-label" id="live-starts-wrap" hidden>Start Date &amp; Time
         <input id="live-starts-input" type="datetime-local" value="${defaultLocal}">
       </label>
-      <label class="field-label">Video Stream Link (optional HTTPS)
+      <label class="field-label">Meeting / Video Link (optional HTTPS)
         <div class="live-url-row">
-          <input id="live-url-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" placeholder="https://meet.google.com/... · YouTube Live · Zoom · .mp4">
-          <button type="button" class="btn" id="live-gen-meet-btn">Create Meet Link</button>
+          <input id="live-url-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" placeholder="https://zoom.us/j/... · meet.google.com/... · Jitsi · YouTube · .mp4">
+          <button type="button" class="btn primary" id="live-gen-jitsi-btn">Instant Link</button>
+          <button type="button" class="btn" id="live-gen-meet-btn">Google Meet</button>
         </div>
-        <span style="font-size:11px;color:var(--muted);font-weight:400">Bitacorner automatically generates a shareable member join link right after you click Go Live. Add a Meet/YouTube/Zoom link (or tap Create Meet Link) if you want live two-way video too.</span>
+        <span style="font-size:11px;color:var(--muted);font-weight:400">Tap <b>Instant Link</b> for a free video room with zero sign-in, paste a <b>Zoom / YouTube Live / .mp4</b> link, or tap <b>Google Meet</b>.</span>
       </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
         <button type="button" class="btn" id="live-cancel-btn">Cancel</button>
@@ -4972,11 +4974,20 @@ function openGoLiveModal(): void {
   const statusSel = document.getElementById('live-status-input') as HTMLSelectElement | null;
   const startsWrap = document.getElementById('live-starts-wrap');
   const createBtn = document.getElementById('live-create-btn') as HTMLButtonElement | null;
+  const genJitsiBtn = document.getElementById('live-gen-jitsi-btn') as HTMLButtonElement | null;
   const genMeetBtn = document.getElementById('live-gen-meet-btn') as HTMLButtonElement | null;
   statusSel?.addEventListener('change', () => {
     const isSched = statusSel.value === 'scheduled';
     if (startsWrap) startsWrap.hidden = !isSched;
     if (createBtn) createBtn.textContent = isSched ? 'Schedule & Create Link' : 'Go Live & Create Link';
+  });
+  genJitsiBtn?.addEventListener('click', () => {
+    const urlInput = document.getElementById('live-url-input') as HTMLInputElement | null;
+    const titleEl = document.getElementById('live-title-input') as HTMLInputElement | null;
+    if (!urlInput) return;
+    const meeting = createInstantMeeting(titleEl?.value.trim() || '');
+    urlInput.value = meeting.url;
+    toast('Free instant meeting link attached (no sign-in needed)');
   });
   genMeetBtn?.addEventListener('click', async () => {
     const urlInput = document.getElementById('live-url-input') as HTMLInputElement | null;
@@ -4997,7 +5008,7 @@ function openGoLiveModal(): void {
       toast(err instanceof Error ? err.message : 'Connect Google Workspace to create a Meet link');
     } finally {
       genMeetBtn.disabled = false;
-      genMeetBtn.textContent = 'Create Meet Link';
+      genMeetBtn.textContent = 'Google Meet';
     }
   });
   document.getElementById('live-cancel-btn')?.addEventListener('click', closeModal);
@@ -5087,6 +5098,7 @@ function openLiveStreamRoomModal(streamId: string): void {
   const me = publicProfile;
   const isHost = stream.hostUid === me.uid;
   const parsed = parseLiveStreamSource(stream.streamUrl);
+  const sourceDetails = getStreamSourceDetails(parsed);
 
   let stageHtml = '';
   if (parsed.kind === 'youtube') {
@@ -5096,15 +5108,19 @@ function openLiveStreamRoomModal(streamId: string): void {
   } else if (parsed.kind !== 'none') {
     stageHtml = `
       <div class="live-stage-placeholder">
-        <div class="live-stage-title">${escapeHtml(parsed.label)} Session</div>
-        <p>${stream.status === 'live' ? 'Tap below to join the live video stream, and keep this room open for Q&amp;A chat.' : 'Stream link is ready below.'}</p>
-        <a class="btn primary" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">Join on ${escapeHtml(parsed.label)}</a>
+        <div class="live-stage-badge">${escapeHtml(sourceDetails.isMeeting ? 'Group Meeting' : 'Live Stream')}</div>
+        <div class="live-stage-title">${escapeHtml(sourceDetails.heading)}</div>
+        <p>${escapeHtml(sourceDetails.helperText)}</p>
+        <div class="live-stage-actions">
+          <a class="btn primary" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceDetails.ctaLabel)}</a>
+          <button type="button" class="btn live-stage-secondary-btn" id="live-btn-copy-video-url">Copy Video Link</button>
+        </div>
       </div>`;
   } else {
     stageHtml = `
       <div class="live-stage-placeholder" id="live-stage-placeholder">
         <div class="live-stage-title">${isHost ? 'Host Broadcast Studio' : 'Live Q&amp;A Room Open'}</div>
-        <p>${isHost ? 'Start your camera or share your screen to preview live, or add a YouTube Live / Meet / Zoom link so every student can watch together.' : 'Live chat and student questions are open right now. When the host adds a YouTube Live, Meet, or Zoom link, it appears here.'}</p>
+        <p>${isHost ? 'Start your camera or share your screen to preview live, tap Instant Link for a free group video room, or paste a Zoom / Google Meet / YouTube Live link.' : 'Live chat and student questions are open right now. When the host adds a Zoom, Google Meet, Jitsi Meet, or YouTube Live link, it appears here.'}</p>
       </div>`;
   }
 
@@ -5149,18 +5165,20 @@ function openLiveStreamRoomModal(streamId: string): void {
                <button type="button" class="btn" id="live-btn-mute" hidden>Mute Mic</button>
                <button type="button" class="btn" id="live-btn-stop-media" hidden>Stop Preview</button>
                <button type="button" class="btn" id="live-btn-link">Video Link</button>
-               <button type="button" class="btn" id="live-btn-gen-meet">Create Meet Link</button>
+               <button type="button" class="btn primary" id="live-btn-gen-jitsi">Instant Link</button>
+               <button type="button" class="btn" id="live-btn-gen-meet">Google Meet</button>
                ${stream.status === 'scheduled' ? '<button type="button" class="btn primary" id="live-btn-start-now">Start Live</button>' : ''}
                ${stream.status !== 'ended' ? '<button type="button" class="btn live-end-btn" id="live-btn-end">End Stream</button>' : ''}
                <button type="button" class="more" id="live-btn-delete" style="color:#c93b3b;margin-left:auto">Delete</button>
              </div>
              <form id="live-link-editor" class="live-chat-form" hidden style="border:1px solid var(--line);border-radius:10px">
-               <input id="live-link-editor-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" value="${escapeHtml(stream.streamUrl || '')}" placeholder="https://meet.google.com/... · YouTube Live · Zoom · .mp4">
+               <input id="live-link-editor-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" value="${escapeHtml(stream.streamUrl || '')}" placeholder="https://zoom.us/j/... · meet.google.com/... · Jitsi · YouTube · .mp4">
                <button type="submit" class="btn primary">Save</button>
              </form>`
           : parsed.kind !== 'none'
             ? `<div class="live-viewer-bar">
-                 <a class="btn primary" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(parsed.label)} Video</a>
+                 <a class="btn primary" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceDetails.ctaLabel)}</a>
+                 <button type="button" class="btn" id="live-btn-copy-video-url-bar">Copy Video Link</button>
                </div>`
             : ''
       }
@@ -5265,6 +5283,14 @@ function openLiveStreamRoomModal(streamId: string): void {
       'Join link copied — send it to members to enter'
     );
   });
+  if (parsed.kind !== 'none') {
+    const copyVideoHandler = async () => {
+      const copied = await copyTextUniversal(parsed.openUrl);
+      toast(copied ? `${sourceDetails.heading} link copied` : parsed.openUrl);
+    };
+    document.getElementById('live-btn-copy-video-url')?.addEventListener('click', copyVideoHandler);
+    document.getElementById('live-btn-copy-video-url-bar')?.addEventListener('click', copyVideoHandler);
+  }
 
   if (isHost) {
     const previewEl = document.getElementById('live-host-preview') as HTMLVideoElement | null;
@@ -5368,10 +5394,28 @@ function openLiveStreamRoomModal(streamId: string): void {
       }
     });
 
+    const hostGenJitsiBtn = document.getElementById('live-btn-gen-jitsi') as HTMLButtonElement | null;
+    hostGenJitsiBtn?.addEventListener('click', async () => {
+      hostGenJitsiBtn.disabled = true;
+      hostGenJitsiBtn.textContent = 'Creating…';
+      try {
+        const meeting = createInstantMeeting(stream.title);
+        await updateLiveStream(streamId, { streamUrl: meeting.url });
+        const refreshed = liveStreamsList.find((s) => s.id === streamId);
+        if (refreshed) refreshed.streamUrl = meeting.url;
+        toast('Instant meeting link added (no sign-in needed)');
+        openLiveStreamRoomModal(streamId);
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Could not attach instant meeting link');
+        hostGenJitsiBtn.disabled = false;
+        hostGenJitsiBtn.textContent = 'Instant Link';
+      }
+    });
+
     const hostGenMeetBtn = document.getElementById('live-btn-gen-meet') as HTMLButtonElement | null;
     hostGenMeetBtn?.addEventListener('click', async () => {
       hostGenMeetBtn.disabled = true;
-      hostGenMeetBtn.textContent = 'Creating Meet…';
+      hostGenMeetBtn.textContent = 'Creating…';
       try {
         if (!isWorkspaceConnected()) {
           await connectWorkspaceWithGoogle();
@@ -5388,7 +5432,7 @@ function openLiveStreamRoomModal(streamId: string): void {
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Connect Google Workspace to create a Meet link');
         hostGenMeetBtn.disabled = false;
-        hostGenMeetBtn.textContent = 'Create Meet Link';
+        hostGenMeetBtn.textContent = 'Google Meet';
       }
     });
 

@@ -5009,6 +5009,7 @@ body {
 .live-stage {
   position: relative;
   width: 100%;
+  min-height: 204px;
   aspect-ratio: 16 / 9;
   border-radius: 12px;
   overflow: hidden;
@@ -5028,7 +5029,7 @@ body {
 }
 
 .live-stage-placeholder {
-  padding: 20px;
+  padding: 20px 16px;
   text-align: center;
   color: #e6f1ec;
   max-width: 440px;
@@ -5045,6 +5046,43 @@ body {
   font-size: 13px;
   line-height: 1.45;
   color: #b9cbc3;
+}
+
+.live-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(18, 185, 129, 0.2);
+  border: 1px solid rgba(18, 185, 129, 0.45);
+  color: #9ff3d1;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.live-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.live-stage-actions .btn {
+  min-height: 40px;
+  text-decoration: none;
+}
+
+.live-stage-secondary-btn {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #f3faf7;
+}
+
+.live-stage-secondary-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .live-studio-controls,
