@@ -387,6 +387,41 @@ service cloud.firestore {
         && data.joinedAt is timestamp;
     }
 
+    // Validation Blueprint: Call (/calls/{callId})
+    function isValidCall(data) {
+      return data.keys().hasAll(['callerUid', 'callerName', 'callerUsername', 'calleeUid', 'calleeName', 'calleeUsername', 'mode', 'status', 'offerSdp', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['callerUid', 'callerName', 'callerUsername', 'calleeUid', 'calleeName', 'calleeUsername', 'chatId', 'mode', 'status', 'offerSdp', 'answerSdp', 'createdAt', 'updatedAt', 'answeredAt', 'endedAt'])
+        && isValidId(data.callerUid)
+        && isValidDisplayName(data.callerName)
+        && isValidUsername(data.callerUsername)
+        && isValidId(data.calleeUid)
+        && data.callerUid != data.calleeUid
+        && isValidDisplayName(data.calleeName)
+        && isValidUsername(data.calleeUsername)
+        && (!('chatId' in data) || (data.chatId is string && data.chatId.size() <= 128 && data.chatId.matches('^(|[a-zA-Z0-9_\\-]+)$')))
+        && data.mode is string && data.mode in ['audio', 'video']
+        && data.status is string && data.status in ['ringing', 'accepted', 'declined', 'ended', 'missed']
+        && data.offerSdp is string && data.offerSdp.size() >= 1 && data.offerSdp.size() <= 120000
+        && (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 120000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('answeredAt' in data) || data.answeredAt is timestamp)
+        && (!('endedAt' in data) || data.endedAt is timestamp);
+    }
+
+    // Validation Blueprint: CallCandidate (/calls/{callId}/candidates/{candidateId})
+    function isValidCallCandidate(data, callId) {
+      return data.keys().hasAll(['callId', 'senderUid', 'role', 'candidateJson', 'createdAt'])
+        && data.keys().hasOnly(['callId', 'senderUid', 'role', 'candidateJson', 'createdAt'])
+        && isValidId(data.callId)
+        && data.callId == callId
+        && isValidId(data.senderUid)
+        && data.senderUid == request.auth.uid
+        && data.role is string && data.role in ['caller', 'callee']
+        && data.candidateJson is string && data.candidateJson.size() >= 1 && data.candidateJson.size() <= 4096
+        && data.createdAt is timestamp;
+    }
+
     // Validation Blueprint: Announcement (/announcements/{announcementId})
     function isValidAnnouncement(data) {
       return data.keys().hasAll(['title', 'body', 'authorUid', 'active', 'createdAt'])
@@ -1103,6 +1138,107 @@ service cloud.firestore {
           && incoming().joinedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'joinedAt']);
         allow delete: if isVerifiedUser() && isValidId(streamId) && isValidId(userId) && isOwner(userId);
+      }
+    }
+
+    // /calls/{callId}: Real-time 1-on-1 Voice & Video Calling (WebRTC Signaling)
+    match /calls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) && resource != null && (
+        existing().callerUid == request.auth.uid
+        || existing().calleeUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.callerUid == request.auth.uid
+        || resource.data.calleeUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(callId)
+        && isValidCall(incoming())
+        && incoming().callerUid == request.auth.uid
+        && incoming().status == 'ringing'
+        && !('answerSdp' in incoming())
+        && !('answeredAt' in incoming())
+        && !('endedAt' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/publicProfiles/$(incoming().calleeUid))
+        && !exists(/databases/$(database)/documents/blocks/$(incoming().calleeUid + '_' + request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(callId)
+        && resource != null
+        && (existing().callerUid == request.auth.uid || existing().calleeUid == request.auth.uid)
+        && isValidCall(incoming())
+        && incoming().callerUid == existing().callerUid
+        && incoming().callerName == existing().callerName
+        && incoming().callerUsername == existing().callerUsername
+        && incoming().calleeUid == existing().calleeUid
+        && incoming().calleeName == existing().calleeName
+        && incoming().calleeUsername == existing().calleeUsername
+        && incoming().mode == existing().mode
+        && incoming().offerSdp == existing().offerSdp
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().calleeUid == request.auth.uid
+            && existing().status == 'ringing'
+            && incoming().status == 'accepted'
+            && 'answerSdp' in incoming()
+            && incoming().answerSdp.size() >= 1
+            && incoming().answeredAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answerSdp', 'answeredAt', 'updatedAt'])
+          )
+          ||
+          (
+            existing().calleeUid == request.auth.uid
+            && existing().status == 'ringing'
+            && incoming().status == 'declined'
+            && incoming().endedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt'])
+          )
+          ||
+          (
+            existing().callerUid == request.auth.uid
+            && existing().status == 'ringing'
+            && incoming().status in ['ended', 'missed']
+            && incoming().endedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt'])
+          )
+          ||
+          (
+            existing().status == 'accepted'
+            && incoming().status == 'ended'
+            && incoming().endedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+
+      // Master Gate on /calls/{callId}/candidates/{candidateId}
+      match /candidates/{candidateId} {
+        function isCallParticipant() {
+          return isSignedIn()
+            && exists(/databases/$(database)/documents/calls/$(callId))
+            && (
+              get(/databases/$(database)/documents/calls/$(callId)).data.callerUid == request.auth.uid
+              || get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid == request.auth.uid
+            );
+        }
+
+        allow get: if isValidId(callId) && isValidId(candidateId) && isCallParticipant();
+        allow list: if isValidId(callId) && isCallParticipant();
+        allow create: if isVerifiedUser()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && isCallParticipant()
+          && isValidCallCandidate(incoming(), callId)
+          && (
+            (incoming().role == 'caller' && get(/databases/$(database)/documents/calls/$(callId)).data.callerUid == request.auth.uid)
+            || (incoming().role == 'callee' && get(/databases/$(database)/documents/calls/$(callId)).data.calleeUid == request.auth.uid)
+          )
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
       }
     }
   }

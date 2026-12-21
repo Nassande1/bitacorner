@@ -161,8 +161,10 @@ import {
   createLiveStream,
   deleteLiveStream,
   deleteLiveStreamMessage,
+  fetchCallById,
   fetchLiveStreamById,
   joinLiveStreamViewer,
+  subscribeIncomingCalls,
   leaveLiveStreamViewer,
   sendLiveStreamMessage,
   subscribeLiveStreamMessages,
@@ -244,6 +246,7 @@ import {
   deriveLiveIndicatorView,
   type LiveConnectionState,
 } from './liveIndicator';
+import { CallManager } from './callManager';
 import {
   LIVE_STREAM_CATEGORIES,
   LIVE_STREAM_DESC_MAX,
@@ -452,6 +455,7 @@ let publicPostsUnsub: Unsubscribe | null = null;
 let myPostsUnsub: Unsubscribe | null = null;
 let publicMeetupsUnsub: Unsubscribe | null = null;
 let myMeetupsUnsub: Unsubscribe | null = null;
+let incomingCallsUnsub: Unsubscribe | null = null;
 let activeCommentsUnsub: Unsubscribe | null = null;
 let incomingReqUnsub: Unsubscribe | null = null;
 let outgoingReqUnsub: Unsubscribe | null = null;
@@ -475,6 +479,7 @@ const PENDING_INVITE_STORAGE_KEY = 'bitacorner_pending_invite';
 const PENDING_POST_STORAGE_KEY = 'bitacorner_pending_post';
 const PENDING_PROFILE_STORAGE_KEY = 'bitacorner_pending_profile';
 const PENDING_LIVE_STORAGE_KEY = 'bitacorner_pending_live';
+const PENDING_CALL_STORAGE_KEY = 'bitacorner_pending_call';
 let pendingInviteId: string | null = readPendingParamFromUrlOrStorage(
   'invite',
   PENDING_INVITE_STORAGE_KEY,
@@ -488,6 +493,11 @@ let pendingPostId: string | null = readPendingParamFromUrlOrStorage(
 let pendingLiveStreamId: string | null = readPendingParamFromUrlOrStorage(
   'live',
   PENDING_LIVE_STORAGE_KEY,
+  /^[a-zA-Z0-9_\-]{1,128}$/
+);
+let pendingCallId: string | null = readPendingParamFromUrlOrStorage(
+  'call',
+  PENDING_CALL_STORAGE_KEY,
   /^[a-zA-Z0-9_\-]{1,128}$/
 );
 let pendingProfileUsername: string | null = readPendingParamFromUrlOrStorage(
@@ -532,10 +542,12 @@ function clearPendingInvite(): void {
 function clearPendingDeepLinks(): void {
   pendingPostId = null;
   pendingLiveStreamId = null;
+  pendingCallId = null;
   pendingProfileUsername = null;
   try {
     window.sessionStorage.removeItem(PENDING_POST_STORAGE_KEY);
     window.sessionStorage.removeItem(PENDING_LIVE_STORAGE_KEY);
+    window.sessionStorage.removeItem(PENDING_CALL_STORAGE_KEY);
     window.sessionStorage.removeItem(PENDING_PROFILE_STORAGE_KEY);
   } catch {
     // Ignore sessionStorage restrictions
@@ -570,6 +582,23 @@ async function shareOrCopyDeepLink(
 
 async function handlePendingDeepLinksIfNeeded(): Promise<boolean> {
   if (!currentUser || !publicProfile) return false;
+
+  if (pendingCallId) {
+    const targetCallId = pendingCallId;
+    clearPendingDeepLinks();
+    try {
+      const incomingCall = await fetchCallById(targetCallId);
+      if (incomingCall && incomingCall.status === 'ringing' && incomingCall.calleeUid === currentUser.uid) {
+        callManager.presentIncomingCall(incomingCall);
+        return true;
+      }
+      if (incomingCall && incomingCall.status !== 'ringing') {
+        toast('That call has already ended');
+      }
+    } catch {
+      toast('Could not open that call');
+    }
+  }
 
   if (pendingLiveStreamId) {
     const targetLiveId = pendingLiveStreamId;
@@ -868,6 +897,11 @@ function cleanupLiveDataSubscriptions(): void {
     myLiveStreamsUnsub();
     myLiveStreamsUnsub = null;
   }
+  if (incomingCallsUnsub) {
+    incomingCallsUnsub();
+    incomingCallsUnsub = null;
+  }
+  callManager.cleanupOnSignOut();
   cleanupActiveLiveRoom();
   if (activeCommentsUnsub) {
     activeCommentsUnsub();
@@ -1407,8 +1441,28 @@ function startPublicProfilesListener(): void {
   });
 }
 
+const callManager = new CallManager({
+  getCurrentProfile: () => publicProfile,
+  getAvatarUrl: (uid) => {
+    const profile = publicProfiles.find((m) => m.uid === uid) ?? (publicProfile?.uid === uid ? publicProfile : null);
+    return getMemberPhotoUrl(uid, profile?.photoUrl) || '';
+  },
+  onToast: (message) => toast(message),
+});
+
+function startIncomingCallListener(uid: string): void {
+  if (incomingCallsUnsub) {
+    incomingCallsUnsub();
+    incomingCallsUnsub = null;
+  }
+  incomingCallsUnsub = subscribeIncomingCalls(uid, (calls) => {
+    callManager.handleIncomingCallSnapshot(calls);
+  });
+}
+
 function startLiveDataListeners(uid: string): void {
   startNotificationListener(uid);
+  startIncomingCallListener(uid);
   startPublicProfilesListener();
 
   avatarsUnsub = subscribePublicAvatars((map) => {
@@ -2994,6 +3048,8 @@ function openPersonModal(uid: string): void {
                 ? `<button class="btn btn-danger-outline" id="modal-cancel-req">Cancel Request</button>`
                 : `<button class="btn primary" id="modal-send-req">Send Chat Request</button>`
             }
+            <button class="btn" id="modal-voice-call">Voice Call</button>
+            <button class="btn primary" id="modal-video-call">Video Call</button>
             <button class="btn" id="modal-direct-chat">Message</button>
             <button class="btn" id="modal-toggle-follow">${active ? 'Following' : 'Follow'}</button>
             <button class="btn" id="modal-share-profile">Share Profile</button>
@@ -3121,6 +3177,32 @@ function openPersonModal(uid: string): void {
     closeModal();
     activeChat = found;
     await showTab('Chat');
+  });
+
+  document.getElementById('modal-voice-call')?.addEventListener('click', () => {
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('place voice calls');
+      return;
+    }
+    if (isBlockedUid(p.uid)) {
+      toast('Unblock this user first');
+      return;
+    }
+    closeModal();
+    void callManager.startOutgoingCall(p, 'audio');
+  });
+
+  document.getElementById('modal-video-call')?.addEventListener('click', () => {
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('place video calls');
+      return;
+    }
+    if (isBlockedUid(p.uid)) {
+      toast('Unblock this user first');
+      return;
+    }
+    closeModal();
+    void callManager.startOutgoingCall(p, 'video');
   });
 
   document.getElementById('modal-ws-contact')?.addEventListener('click', () => {
@@ -6354,6 +6436,16 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
             </div>
           </div>
           <div class="chat-thread-actions">
+            ${
+              !chat.isGroup && peerProfile
+                ? `<button type="button" class="icon-btn chat-call-btn" id="chat-voice-call-btn" aria-label="Voice call ${escapeHtml(displayTitle)}" title="Voice call">
+                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                   </button>
+                   <button type="button" class="icon-btn chat-call-btn" id="chat-video-call-btn" aria-label="Video call ${escapeHtml(displayTitle)}" title="Video call">
+                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                   </button>`
+                : ''
+            }
             <button type="button" class="btn btn-compact" id="chat-search-toggle-btn" title="Search conversation">Search</button>
             <button type="button" class="btn btn-compact" id="chat-create-meet-btn">+ Meet</button>
             <button type="button" class="btn btn-compact" id="chat-share-place-btn">+ Place</button>
@@ -6472,6 +6564,24 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         }
         renderChatThread(false);
       });
+    });
+
+    document.getElementById('chat-voice-call-btn')?.addEventListener('click', () => {
+      if (!peerProfile) return;
+      if (isBlockedUid(peerProfile.uid)) {
+        toast('Unblock this user first');
+        return;
+      }
+      void callManager.startOutgoingCall(peerProfile, 'audio', chat.id);
+    });
+
+    document.getElementById('chat-video-call-btn')?.addEventListener('click', () => {
+      if (!peerProfile) return;
+      if (isBlockedUid(peerProfile.uid)) {
+        toast('Unblock this user first');
+        return;
+      }
+      void callManager.startOutgoingCall(peerProfile, 'video', chat.id);
     });
 
     document.getElementById('chat-create-meet-btn')?.addEventListener('click', () => {
@@ -10714,7 +10824,9 @@ onAuthStateChanged(auth, async (user) => {
     applyLocalizedStaticChrome();
     if (!skippedLoginOnce) {
       loginScreenEl.classList.remove('hidden');
-      if (pendingLiveStreamId) {
+      if (pendingCallId) {
+        toast('Sign in with Google to answer the call');
+      } else if (pendingLiveStreamId) {
         toast('Sign in with Google to join the live stream');
       }
       void triggerGoogleOneTap(() => {

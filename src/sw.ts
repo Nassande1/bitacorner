@@ -13,6 +13,7 @@ interface SwPushEvent extends Event {
 }
 
 interface SwNotificationClickEvent extends Event {
+  action?: string;
   notification: {
     data?: { url?: string };
     close: () => void;
@@ -43,6 +44,10 @@ interface SwGlobalScope {
         icon?: string;
         badge?: string;
         tag?: string;
+        requireInteraction?: boolean;
+        renotify?: boolean;
+        vibrate?: number[];
+        actions?: Array<{ action: string; title: string }>;
         data?: { url?: string };
       }
     ) => Promise<void>;
@@ -151,12 +156,24 @@ sw.addEventListener('push', (rawEvent: Event) => {
     }
   }
 
+  const isIncomingCall = tag.startsWith('bc_call');
   event.waitUntil(
     sw.registration.showNotification(title, {
       body,
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
       tag,
+      requireInteraction: isIncomingCall,
+      renotify: isIncomingCall,
+      ...(isIncomingCall
+        ? {
+            vibrate: [300, 150, 300, 150, 300],
+            actions: [
+              { action: 'answer', title: 'Answer' },
+              { action: 'dismiss', title: 'Dismiss' },
+            ],
+          }
+        : {}),
       data: { url },
     })
   );
@@ -165,6 +182,7 @@ sw.addEventListener('push', (rawEvent: Event) => {
 sw.addEventListener('notificationclick', (rawEvent: Event) => {
   const event = rawEvent as SwNotificationClickEvent;
   event.notification.close();
+  if (event.action === 'dismiss') return;
   const targetPath =
     typeof event.notification.data?.url === 'string' &&
     event.notification.data.url.startsWith('/')

@@ -31,6 +31,16 @@ import { auth, db, googleProvider } from './firebase';
 import firebaseConfig from '../firebase-applet-config.json';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 import {
+  buildCallPushUrl,
+  CALL_CANDIDATE_MAX_BYTES,
+  CALL_SDP_MAX_BYTES,
+  isValidCallSdp,
+  isValidIceCandidateJson,
+  type CallMode,
+  type CallRole,
+  type CallSignalPayload,
+} from './callUtils';
+import {
   LIVE_STREAM_CATEGORIES,
   LIVE_STREAM_DESC_MAX,
   LIVE_STREAM_MSG_MAX,
@@ -3060,5 +3070,258 @@ export async function leaveLiveStreamViewer(
     // Non-fatal cleanup error when leaving stream room
   }
 }
+
+export async function dispatchIncomingCallPush(input: {
+  recipientUid: string;
+  callerName: string;
+  callId: string;
+  mode: CallMode;
+}): Promise<void> {
+  if (typeof fetch !== 'function' || !auth.currentUser) return;
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const label = input.mode === 'video' ? 'video call' : 'voice call';
+    await fetch(apiUrl('/api/push/dispatch'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        recipientUid: input.recipientUid,
+        title: `Incoming ${label}`,
+        body: `${input.callerName} is calling you on Bitacorner`,
+        url: buildCallPushUrl(input.callId, input.mode),
+        tag: `bc_call_${input.callId}`,
+      }),
+    });
+  } catch {
+    // Non-fatal best-effort push delivery for backgrounded callees
+  }
+}
+
+export async function createCallSignal(input: {
+  caller: PublicProfile;
+  callee: Pick<PublicProfile, 'uid' | 'name' | 'username'>;
+  mode: CallMode;
+  offerSdp: string;
+  chatId?: string;
+}): Promise<CallSignalPayload> {
+  if (!isValidCallSdp(input.offerSdp) || input.offerSdp.length > CALL_SDP_MAX_BYTES) {
+    throw new Error('Could not prepare call offer.');
+  }
+  const ref = doc(collection(db, 'calls'));
+  const path = `calls/${ref.id}`;
+  const cleanChatId = (input.chatId || '').trim();
+  const payload: Record<string, unknown> = {
+    callerUid: input.caller.uid,
+    callerName: input.caller.name,
+    callerUsername: input.caller.username,
+    calleeUid: input.callee.uid,
+    calleeName: input.callee.name,
+    calleeUsername: input.callee.username,
+    mode: input.mode === 'video' ? 'video' : 'audio',
+    status: 'ringing',
+    offerSdp: input.offerSdp,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanChatId && /^[a-zA-Z0-9_-]{1,128}$/.test(cleanChatId)) {
+    payload['chatId'] = cleanChatId;
+  }
+  try {
+    await setDoc(ref, payload);
+    return {
+      id: ref.id,
+      callerUid: input.caller.uid,
+      callerName: input.caller.name,
+      callerUsername: input.caller.username,
+      calleeUid: input.callee.uid,
+      calleeName: input.callee.name,
+      calleeUsername: input.callee.username,
+      ...(cleanChatId ? { chatId: cleanChatId } : {}),
+      mode: input.mode === 'video' ? 'video' : 'audio',
+      status: 'ringing',
+      offerSdp: input.offerSdp,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchCallById(callId: string): Promise<CallSignalPayload | null> {
+  const path = `calls/${callId}`;
+  try {
+    const snap = await getDoc(doc(db, 'calls', callId));
+    if (!snap.exists()) return null;
+    return {
+      id: snap.id,
+      ...(snap.data({ serverTimestamps: 'estimate' }) as Omit<CallSignalPayload, 'id'>),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function answerCallSignal(callId: string, answerSdp: string): Promise<void> {
+  if (!isValidCallSdp(answerSdp) || answerSdp.length > CALL_SDP_MAX_BYTES) {
+    throw new Error('Could not prepare call answer.');
+  }
+  const path = `calls/${callId}`;
+  try {
+    await updateDoc(doc(db, 'calls', callId), {
+      status: 'accepted',
+      answerSdp,
+      answeredAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function declineCallSignal(callId: string): Promise<void> {
+  const path = `calls/${callId}`;
+  try {
+    await updateDoc(doc(db, 'calls', callId), {
+      status: 'declined',
+      endedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Call may have already ended or been cancelled by caller
+  }
+}
+
+export async function markCallMissed(callId: string): Promise<void> {
+  const path = `calls/${callId}`;
+  try {
+    await updateDoc(doc(db, 'calls', callId), {
+      status: 'missed',
+      endedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore race if callee answered just before timeout
+  }
+}
+
+export async function endCallSignal(callId: string): Promise<void> {
+  const path = `calls/${callId}`;
+  try {
+    await updateDoc(doc(db, 'calls', callId), {
+      status: 'ended',
+      endedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore race if call already transitioned to terminal state
+  }
+}
+
+export async function addCallIceCandidate(
+  callId: string,
+  senderUid: string,
+  role: CallRole,
+  candidateJson: string
+): Promise<void> {
+  if (!isValidIceCandidateJson(candidateJson) || candidateJson.length > CALL_CANDIDATE_MAX_BYTES) {
+    return;
+  }
+  const ref = doc(collection(db, 'calls', callId, 'candidates'));
+  const path = `calls/${callId}/candidates/${ref.id}`;
+  try {
+    await setDoc(ref, {
+      callId,
+      senderUid,
+      role,
+      candidateJson,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Best-effort ICE candidate delivery; ignore after call hangup
+  }
+}
+
+export function subscribeIncomingCalls(
+  calleeUid: string,
+  onData: (calls: CallSignalPayload[]) => void
+): Unsubscribe {
+  const path = 'calls';
+  const q = query(
+    collection(db, 'calls'),
+    where('calleeUid', '==', calleeUid),
+    where('status', '==', 'ringing'),
+    limit(10)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data({ serverTimestamps: 'estimate' }) as Omit<CallSignalPayload, 'id'>),
+      }));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeCallById(
+  callId: string,
+  onData: (call: CallSignalPayload | null) => void
+): Unsubscribe {
+  const path = `calls/${callId}`;
+  return onSnapshot(
+    doc(db, 'calls', callId),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData({
+        id: snap.id,
+        ...(snap.data({ serverTimestamps: 'estimate' }) as Omit<CallSignalPayload, 'id'>),
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export function subscribeCallCandidates(
+  callId: string,
+  remoteRole: CallRole,
+  onCandidate: (id: string, candidateJson: string) => void
+): Unsubscribe {
+  const path = `calls/${callId}/candidates`;
+  const q = query(
+    collection(db, 'calls', callId, 'candidates'),
+    where('role', '==', remoteRole),
+    limit(120)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      for (const change of snap.docChanges()) {
+        if (change.type === 'added') {
+          const data = change.doc.data() as { candidateJson?: unknown };
+          if (typeof data.candidateJson === 'string' && isValidIceCandidateJson(data.candidateJson)) {
+            onCandidate(change.doc.id, data.candidateJson);
+          }
+        }
+      }
+    },
+    () => {
+      // Ignore permission/closed-stream noise after call ends
+    }
+  );
+}
+
 
 

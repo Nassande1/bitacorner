@@ -50,8 +50,8 @@ test('formatLiveElapsed and sortLiveStreams format timer and prioritize live roo
 
 test('buildLiveStreamJoinUrl creates direct member join URLs safely', () => {
   assert.equal(
-    buildLiveStreamJoinUrl('https://muyimbwad3gmail.com.bitacorn.cfd', 'room_123'),
-    'https://muyimbwad3gmail.com.bitacorn.cfd/?live=room_123'
+    buildLiveStreamJoinUrl('https://bitacorn.cfd', 'room_123'),
+    'https://bitacorn.cfd/?live=room_123'
   );
   assert.equal(
     buildLiveStreamJoinUrl('http://localhost:3000', 'abc def'),
