@@ -37,6 +37,7 @@ interface SwGlobalScope {
     openWindow: (url: string) => Promise<SwWindowClient | null>;
   };
   registration: {
+    getNotifications?: (filter?: { tag?: string }) => Promise<Array<{ close: () => void }>>;
     showNotification: (
       title: string,
       options?: {
@@ -156,9 +157,21 @@ sw.addEventListener('push', (rawEvent: Event) => {
     }
   }
 
-  const isIncomingCall = tag.startsWith('bc_call');
-  event.waitUntil(
-    sw.registration.showNotification(title, {
+  const isIncomingCall = tag.startsWith('bc_call_');
+  const isMissedCall = tag.startsWith('bc_missed_');
+  const showMissedOrAlert = async () => {
+    if (isMissedCall) {
+      const callId = tag.slice('bc_missed_'.length);
+      if (callId && typeof sw.registration.getNotifications === 'function') {
+        try {
+          const active = await sw.registration.getNotifications({ tag: `bc_call_${callId}` });
+          for (const n of active) n.close();
+        } catch {
+          // Ignore notification lookup errors
+        }
+      }
+    }
+    await sw.registration.showNotification(title, {
       body,
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
@@ -175,8 +188,9 @@ sw.addEventListener('push', (rawEvent: Event) => {
           }
         : {}),
       data: { url },
-    })
-  );
+    });
+  };
+  event.waitUntil(showMissedOrAlert());
 });
 
 sw.addEventListener('notificationclick', (rawEvent: Event) => {

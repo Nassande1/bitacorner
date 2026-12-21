@@ -712,6 +712,54 @@ function closeModal(): void {
   overlayEl.classList.remove('show');
 }
 
+function openMediaSourceChooser(opts: {
+  title: string;
+  cameraLabel: string;
+  galleryLabel: string;
+  cameraInputId: string;
+  galleryInputId: string;
+  kind: 'photo' | 'video';
+}): void {
+  const cameraIcon =
+    opts.kind === 'video'
+      ? `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>`
+      : `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>`;
+  const galleryIcon = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`;
+
+  openModal(`
+    <h2 style="font-size:18px;margin-bottom:4px">${escapeHtml(opts.title)}</h2>
+    <p class="subnote" style="margin:0 0 14px">Choose whether to use your camera or pick from your gallery.</p>
+    <div class="media-source-options">
+      <label for="${escapeHtml(opts.cameraInputId)}" class="media-source-option is-primary" id="media-source-camera-opt">
+        <span class="media-source-icon">${cameraIcon}</span>
+        <span>
+          <strong>${escapeHtml(opts.cameraLabel)}</strong>
+          <small>Open device camera now</small>
+        </span>
+      </label>
+      <label for="${escapeHtml(opts.galleryInputId)}" class="media-source-option" id="media-source-gallery-opt">
+        <span class="media-source-icon">${galleryIcon}</span>
+        <span>
+          <strong>${escapeHtml(opts.galleryLabel)}</strong>
+          <small>Select saved ${opts.kind === 'video' ? 'video' : 'photo'} from phone</small>
+        </span>
+      </label>
+      <button type="button" class="btn" id="media-source-cancel-btn" style="min-height:44px;width:100%;margin-top:4px">Cancel</button>
+    </div>
+  `);
+
+  const scheduleDismiss = () => {
+    window.setTimeout(() => {
+      if (document.getElementById('media-source-cancel-btn')) {
+        closeModal();
+      }
+    }, 60);
+  };
+  document.getElementById('media-source-camera-opt')?.addEventListener('click', scheduleDismiss);
+  document.getElementById('media-source-gallery-opt')?.addEventListener('click', scheduleDismiss);
+  document.getElementById('media-source-cancel-btn')?.addEventListener('click', () => closeModal());
+}
+
 function ensureWorkspaceConnected(
   purposeCopy: string,
   onConnected: () => void | Promise<void>
@@ -2170,9 +2218,19 @@ function openProfilePhotoModal(): void {
     <h2 style="font-size:19px">${escapeHtml(t('profilePhoto'))}</h2>
     <p style="margin:6px 0 4px">${escapeHtml(t('photoOptionalHint'))}</p>
     <div class="photo-preview-box" id="photo-preview-box">${avatarHtml(displayName, savedPhoto)}</div>
+    <input id="photo-camera-input" type="file" accept="image/*" capture="user" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
     <input id="photo-file-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
     <div style="display:flex;flex-direction:column;gap:9px;margin-top:12px">
-      <label for="photo-file-input" class="btn" id="photo-pick-device" style="min-height:44px;width:100%;display:flex;align-items:center;justify-content:center">${escapeHtml(t('uploadFromDevice'))}</label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <label for="photo-camera-input" class="btn primary" id="photo-pick-camera" style="min-height:44px;width:100%;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          Camera
+        </label>
+        <label for="photo-file-input" class="btn" id="photo-pick-device" style="min-height:44px;width:100%;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          Gallery
+        </label>
+      </div>
       ${
         hasGooglePhoto
           ? `<button type="button" class="btn" id="photo-use-google" style="min-height:44px;width:100%">${escapeHtml(t('useGooglePhoto'))}</button>`
@@ -2188,6 +2246,7 @@ function openProfilePhotoModal(): void {
   `);
 
   const previewEl = document.getElementById('photo-preview-box');
+  const cameraInputEl = document.getElementById('photo-camera-input') as HTMLInputElement | null;
   const fileInputEl = document.getElementById('photo-file-input') as HTMLInputElement | null;
   const saveBtn = document.getElementById('photo-save-btn') as HTMLButtonElement | null;
   const removeBtn = document.getElementById('photo-remove-btn') as HTMLButtonElement | null;
@@ -2198,9 +2257,9 @@ function openProfilePhotoModal(): void {
     saveBtn.style.opacity = enabled ? '1' : '.55';
   };
 
-  fileInputEl?.addEventListener('change', async () => {
-    const file = fileInputEl.files?.[0];
-    if (!file) return;
+  const handleProfilePhotoInput = async (inputEl: HTMLInputElement | null) => {
+    const file = inputEl?.files?.[0];
+    if (!file || !inputEl) return;
     try {
       const dataUrl = await resizeAvatarToDataUrl(file);
       pendingDataUrl = dataUrl;
@@ -2212,8 +2271,15 @@ function openProfilePhotoModal(): void {
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not process image');
     } finally {
-      fileInputEl.value = '';
+      inputEl.value = '';
     }
+  };
+
+  cameraInputEl?.addEventListener('change', () => {
+    void handleProfilePhotoInput(cameraInputEl);
+  });
+  fileInputEl?.addEventListener('change', () => {
+    void handleProfilePhotoInput(fileInputEl);
   });
 
   document.getElementById('photo-use-google')?.addEventListener('click', () => {
@@ -5361,7 +5427,9 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
     </div>
     <form id="post-form" class="post-composer-card">
       <input id="post-input" placeholder="${currentUser ? escapeHtml(t('postPlaceholder')) : 'Sign in with Google to post...'}" maxlength="${POST_MAX}" style="width:100%;border:1px solid var(--line);border-radius:12px;background:var(--surface-soft);padding:13px 14px;font:inherit;outline:0">
+      <input id="post-photo-camera-input" type="file" accept="image/*" capture="environment" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
       <input id="post-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
+      <input id="post-video-camera-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp,video/*" capture="environment" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
       <input id="post-video-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp,video/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
       <div id="post-photo-selected" style="display:none"></div>
       <div id="post-video-selected" style="display:none"></div>
@@ -5378,14 +5446,14 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
             <option value="public">${escapeHtml(t('publicOpt'))}</option>
             <option value="followers">${escapeHtml(t('followersOpt'))}</option>
           </select>
-          <label for="post-photo-input" class="btn" id="post-photo-pick-btn" style="padding:6px 11px;font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+          <button type="button" class="btn" id="post-photo-pick-btn" style="padding:6px 11px;font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
             <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
             Photo
-          </label>
-          <label for="post-video-input" class="btn" id="post-video-pick-btn" style="padding:6px 11px;font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+          </button>
+          <button type="button" class="btn" id="post-video-pick-btn" style="padding:6px 11px;font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
             <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
             ${escapeHtml(t('addVideoBtn'))}
-          </label>
+          </button>
         </div>
         <button class="btn primary" id="post-submit-btn" type="submit">${escapeHtml(t('postButton'))}</button>
       </div>
@@ -5400,8 +5468,10 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
   let selectedPreviewUrl: string | null = null;
   let activeUploadController: AbortController | null = null;
 
+  const photoCameraInputEl = document.getElementById('post-photo-camera-input') as HTMLInputElement | null;
   const photoInputEl = document.getElementById('post-photo-input') as HTMLInputElement | null;
   const photoSelectedEl = document.getElementById('post-photo-selected');
+  const videoCameraInputEl = document.getElementById('post-video-camera-input') as HTMLInputElement | null;
   const videoInputEl = document.getElementById('post-video-input') as HTMLInputElement | null;
   const videoSelectedEl = document.getElementById('post-video-selected');
   const videoProgressEl = document.getElementById('post-video-progress');
@@ -5411,9 +5481,40 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
   const videoPickLabel = document.getElementById('post-video-pick-btn');
   const photoPickLabel = document.getElementById('post-photo-pick-btn');
 
+  photoPickLabel?.addEventListener('click', () => {
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('attach a photo');
+      return;
+    }
+    openMediaSourceChooser({
+      title: 'Add Photo',
+      cameraLabel: 'Take Photo',
+      galleryLabel: 'Choose from Gallery',
+      cameraInputId: 'post-photo-camera-input',
+      galleryInputId: 'post-photo-input',
+      kind: 'photo',
+    });
+  });
+
+  videoPickLabel?.addEventListener('click', () => {
+    if (!currentUser || !publicProfile) {
+      requireSignedInModal('upload a video');
+      return;
+    }
+    openMediaSourceChooser({
+      title: 'Add Video',
+      cameraLabel: 'Record Video',
+      galleryLabel: 'Choose from Gallery',
+      cameraInputId: 'post-video-camera-input',
+      galleryInputId: 'post-video-input',
+      kind: 'video',
+    });
+  });
+
   const clearSelectedPhoto = () => {
     selectedPhotoDataUrl = null;
     if (photoInputEl) photoInputEl.value = '';
+    if (photoCameraInputEl) photoCameraInputEl.value = '';
     if (photoSelectedEl) {
       photoSelectedEl.style.display = 'none';
       photoSelectedEl.innerHTML = '';
@@ -5427,17 +5528,18 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
       selectedPreviewUrl = null;
     }
     if (resetInput && videoInputEl) videoInputEl.value = '';
+    if (resetInput && videoCameraInputEl) videoCameraInputEl.value = '';
     if (videoSelectedEl) {
       videoSelectedEl.style.display = 'none';
       videoSelectedEl.innerHTML = '';
     }
   };
 
-  photoInputEl?.addEventListener('change', async () => {
-    const file = photoInputEl.files?.[0];
-    if (!file) return;
+  const handlePostPhotoInput = async (inputEl: HTMLInputElement | null) => {
+    const file = inputEl?.files?.[0];
+    if (!file || !inputEl) return;
     if (!currentUser || !publicProfile) {
-      photoInputEl.value = '';
+      inputEl.value = '';
       requireSignedInModal('attach a photo');
       return;
     }
@@ -5459,13 +5561,13 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
       clearSelectedPhoto();
       toast(err instanceof Error ? err.message : 'Unable to attach photo');
     }
-  });
+  };
 
-  videoInputEl?.addEventListener('change', async () => {
-    const file = videoInputEl.files?.[0];
-    if (!file) return;
+  const handlePostVideoInput = async (inputEl: HTMLInputElement | null) => {
+    const file = inputEl?.files?.[0];
+    if (!file || !inputEl) return;
     if (!currentUser || !publicProfile) {
-      videoInputEl.value = '';
+      inputEl.value = '';
       requireSignedInModal('upload a video');
       return;
     }
@@ -5497,6 +5599,19 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
       clearSelectedVideo(true);
       toast(err instanceof Error ? err.message : t('videoTooLargeOrLong'));
     }
+  };
+
+  photoCameraInputEl?.addEventListener('change', () => {
+    void handlePostPhotoInput(photoCameraInputEl);
+  });
+  photoInputEl?.addEventListener('change', () => {
+    void handlePostPhotoInput(photoInputEl);
+  });
+  videoCameraInputEl?.addEventListener('change', () => {
+    void handlePostVideoInput(videoCameraInputEl);
+  });
+  videoInputEl?.addEventListener('change', () => {
+    void handlePostVideoInput(videoInputEl);
   });
 
   document.getElementById('post-video-cancel-btn')?.addEventListener('click', () => {
@@ -6491,9 +6606,10 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
             </span>
           </div>
           <form id="chat-send-form" class="chat-compose">
+            <input id="chat-camera-input" type="file" accept="image/*" capture="environment" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
             <input id="chat-photo-input" type="file" accept="image/*" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0">
             <button type="button" class="btn" id="chat-sticker-toggle-btn" style="padding:8px 10px;font-size:14px;flex:none" title="Emojis & Stickers" aria-label="Emojis and Stickers">😊</button>
-            <label for="chat-photo-input" class="btn" id="chat-photo-pick-btn" style="padding:8px 10px;font-size:13px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Send photo" aria-label="Send photo">📷</label>
+            <button type="button" class="btn" id="chat-photo-pick-btn" style="padding:8px 10px;font-size:13px;flex:none;cursor:pointer;display:inline-flex;align-items:center" title="Take photo or choose from gallery" aria-label="Take photo or choose from gallery">📷</button>
             <button type="button" class="btn" id="chat-voice-record-btn" style="padding:8px 10px;font-size:13px;flex:none" title="Record voice note" aria-label="Record voice note">🎙️</button>
             <input id="chat-msg-input" maxlength="${CHAT_MESSAGE_MAX}" value="${escapeHtml(initialDraft)}" placeholder="Message ${escapeHtml(displayTitle)}..." autocomplete="off">
             <button type="button" class="btn" id="chat-schedule-draft-btn" style="padding:8px 10px;font-size:13px;flex:none" title="Schedule message" aria-label="Schedule message">⏰</button>
@@ -7155,10 +7271,22 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
       }
     );
 
+    const chatCameraInput = document.getElementById('chat-camera-input') as HTMLInputElement | null;
     const chatPhotoInput = document.getElementById('chat-photo-input') as HTMLInputElement | null;
-    chatPhotoInput?.addEventListener('change', async () => {
-      const file = chatPhotoInput.files?.[0];
-      chatPhotoInput.value = '';
+    document.getElementById('chat-photo-pick-btn')?.addEventListener('click', () => {
+      openMediaSourceChooser({
+        title: 'Send Photo',
+        cameraLabel: 'Take Photo',
+        galleryLabel: 'Choose from Gallery',
+        cameraInputId: 'chat-camera-input',
+        galleryInputId: 'chat-photo-input',
+        kind: 'photo',
+      });
+    });
+
+    const handleChatPhotoSelected = async (inputEl: HTMLInputElement | null) => {
+      const file = inputEl?.files?.[0];
+      if (inputEl) inputEl.value = '';
       if (!file || !publicProfile) return;
       const input = document.getElementById('chat-msg-input') as HTMLInputElement | null;
       const caption = input?.value.trim() ?? '';
@@ -7201,6 +7329,12 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         renderChatThread(true);
         toast(err instanceof Error ? err.message : 'Photo could not be sent');
       }
+    };
+    chatCameraInput?.addEventListener('change', () => {
+      void handleChatPhotoSelected(chatCameraInput);
+    });
+    chatPhotoInput?.addEventListener('change', () => {
+      void handleChatPhotoSelected(chatPhotoInput);
     });
 
     const searchBar = document.getElementById('chat-thread-search-bar');

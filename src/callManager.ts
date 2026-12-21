@@ -15,6 +15,7 @@ import {
   createCallSignal,
   declineCallSignal,
   dispatchIncomingCallPush,
+  dispatchMissedCallPush,
   endCallSignal,
   markCallMissed,
   subscribeCallById,
@@ -297,6 +298,12 @@ export class CallManager {
       this.session.ringTimeoutTimer = window.setTimeout(() => {
         if (this.session && this.session.call.id === created.id && this.session.call.status === 'ringing') {
           void markCallMissed(created.id);
+          void dispatchMissedCallPush({
+            recipientUid: callee.uid,
+            callerName: me.name,
+            callId: created.id,
+            mode: created.mode,
+          });
           this.finishWithStatus('missed', false);
         }
       }, CALL_RING_TIMEOUT_MS);
@@ -365,10 +372,23 @@ export class CallManager {
     const sess = this.session;
     if (!sess) return;
     const id = sess.call.id;
+    const shouldSendMissedPush =
+      sess.role === 'caller' && sess.call.status === 'ringing' && id !== 'pending';
+    const recipientUid = sess.call.calleeUid;
+    const callerName = sess.call.callerName;
+    const mode = sess.call.mode;
     this.ignoredCallIds.add(id);
     this.finishWithStatus('ended', false);
     if (id !== 'pending') {
       await endCallSignal(id);
+      if (shouldSendMissedPush) {
+        void dispatchMissedCallPush({
+          recipientUid,
+          callerName,
+          callId: id,
+          mode,
+        });
+      }
     }
   }
 

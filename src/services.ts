@@ -3100,6 +3100,35 @@ export async function dispatchIncomingCallPush(input: {
   }
 }
 
+export async function dispatchMissedCallPush(input: {
+  recipientUid: string;
+  callerName: string;
+  callId: string;
+  mode: CallMode;
+}): Promise<void> {
+  if (typeof fetch !== 'function' || !auth.currentUser) return;
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const label = input.mode === 'video' ? 'video call' : 'voice call';
+    await fetch(apiUrl('/api/push/dispatch'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        recipientUid: input.recipientUid,
+        title: `Missed ${label}`,
+        body: `${input.callerName} tried to call you on Bitacorner`,
+        url: '/?tab=Chat',
+        tag: `bc_missed_${input.callId}`,
+      }),
+    });
+  } catch {
+    // Non-fatal best-effort push delivery
+  }
+}
+
 export async function createCallSignal(input: {
   caller: PublicProfile;
   callee: Pick<PublicProfile, 'uid' | 'name' | 'username'>;
