@@ -9,6 +9,7 @@ import {
   createPresignedR2PutUrl,
   deleteObjectFromR2,
   fetchObjectFromR2,
+  findR2ObjectKeyByPrefix,
   getR2Config,
   isValidR2ObjectKey,
   resolveSafeR2Mime,
@@ -131,4 +132,30 @@ test('fetchObjectFromR2 passes Range header and deleteObjectFromR2 signs DELETE 
   });
   assert.equal(deleted, true);
   assert.equal(seen[1]?.method, 'DELETE');
+});
+
+test('findR2ObjectKeyByPrefix locates legacy video keys under uploads/ and rejects outside paths', async () => {
+  const config = getR2Config(SAMPLE_ENV);
+  let capturedUrl = '';
+  const xml = '<ListBucketResult><Contents><Key>uploads/vid_abc12345_my_video.mp4</Key></Contents></ListBucketResult>';
+  const found = await findR2ObjectKeyByPrefix({
+    config,
+    prefix: 'uploads/vid_abc12345',
+    fetchImpl: async (u) => {
+      capturedUrl = String(u);
+      return new Response(xml, { status: 200, headers: { 'content-type': 'application/xml' } });
+    },
+  });
+  assert.equal(found, 'uploads/vid_abc12345_my_video.mp4');
+  assert.match(capturedUrl, /list-type=2/);
+  assert.match(capturedUrl, /prefix=uploads%2Fvid_abc12345/);
+
+  const rejected = await findR2ObjectKeyByPrefix({
+    config,
+    prefix: 'other/vid_abc12345',
+    fetchImpl: async () => {
+      throw new Error('Should not fetch outside uploads/');
+    },
+  });
+  assert.equal(rejected, null);
 });

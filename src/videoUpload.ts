@@ -238,6 +238,8 @@ export interface UploadedVideoResult {
   durationSec: number;
   mimeType: string;
   driveFileId?: string;
+  r2ObjectKey?: string;
+  r2PublicUrl?: string;
 }
 
 async function parseApiJsonResponse<T extends { error?: string }>(

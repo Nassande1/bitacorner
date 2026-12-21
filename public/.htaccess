@@ -37,6 +37,11 @@ Options -Indexes
   RewriteRule ^api/ - [L]
   RewriteRule ^\.well-known/ - [L]
 
+  # Canonicalize legal page aliases (including legacy /public/* links)
+  RewriteRule ^public/(privacy|terms)\.html$ /$1.html [R=301,L]
+  RewriteRule ^(privacy|privacy-policy)(\.html)?/?$ /privacy.html [L]
+  RewriteRule ^(terms|terms-of-service)(\.html)?/?$ /terms.html [L]
+
   # Serve existing static files and folders directly
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d

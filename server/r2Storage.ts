@@ -405,6 +405,61 @@ export async function fetchObjectFromR2(input: {
   return res;
 }
 
+export async function findR2ObjectKeyByPrefix(input: {
+  config: R2Config;
+  prefix: string;
+  fetchImpl?: typeof fetch;
+}): Promise<string | null> {
+  if (!input.config.configured) return null;
+  const cleanPrefix = input.prefix.trim().replace(/^\/+/, '');
+  const safeFolder = sanitizeR2FolderPrefix(input.config.folderPrefix);
+  if (!cleanPrefix.startsWith(`${safeFolder}/`) || cleanPrefix.includes('..') || cleanPrefix.includes('\\')) {
+    return null;
+  }
+
+  const fetcher = input.fetchImpl ?? fetch;
+  const { amzDate, dateStamp } = formatAmzDate(new Date());
+  const scope = `${dateStamp}/auto/s3/aws4_request`;
+  const canonicalUri = `/${encodeRfc3986(input.config.bucketName)}`;
+  const url = new URL(`${input.config.endpoint}${canonicalUri}`);
+  const host = url.host;
+  const queryParams: Array<[string, string]> = [
+    ['list-type', '2'],
+    ['max-keys', '1'],
+    ['prefix', cleanPrefix],
+  ];
+  queryParams.sort(([a], [b]) => a.localeCompare(b));
+  const canonicalQuery = queryParams.map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`).join('&');
+  const payloadHash = 'UNSIGNED-PAYLOAD';
+  const canonicalHeaders = `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
+  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+  const canonicalRequest = ['GET', canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join('\n');
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
+  const signingKey = deriveSigningKey(input.config.secretAccessKey, dateStamp);
+  const signature = crypto.createHmac('sha256', signingKey).update(stringToSign, 'utf8').digest('hex');
+
+  url.search = canonicalQuery;
+  const res = await fetcher(url.toString(), {
+    method: 'GET',
+    headers: {
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+      authorization: `AWS4-HMAC-SHA256 Credential=${input.config.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    },
+  });
+  if (!res.ok) return null;
+  const xml = await res.text().catch(() => '');
+  const match = /<Key>([^<]+)<\/Key>/.exec(xml);
+  if (!match) return null;
+  const candidate = match[1]
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+  return isValidR2ObjectKey(candidate, input.config.folderPrefix) ? candidate : null;
+}
+
 export async function deleteObjectFromR2(input: {
   config: R2Config;
   objectKey: string;

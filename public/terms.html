@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#12b981">
   <title>Terms of Service — Bitacorner</title>
-  <meta name="description" content="Terms of Service for Bitacorner (bitacorn.cfd).">
+  <meta name="description" content="Terms of Service for Bitacorner (https://bitacorn.cfd), covering accounts, acceptable use, video uploads, live streams, Google Workspace integrations, and safety.">
+  <link rel="canonical" href="https://bitacorn.cfd/terms.html">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,8 +15,8 @@
     :root { --green:#12b981; --green-deep:#087c58; --paper:#f7f6f2; --ink:#17211e; --muted:#5c6a63; --line:#e3e8e5; }
     * { box-sizing:border-box; }
     body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.65 "DM Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; padding:28px 16px; }
-    .card { max-width:740px; margin:0 auto; background:#fff; border-radius:20px; padding:32px 28px; box-shadow:0 12px 32px rgba(17,33,26,0.06); border:1px solid var(--line); }
-    .top { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:18px; border-bottom:1px solid var(--line); margin-bottom:22px; }
+    .card { max-width:760px; margin:0 auto; background:#fff; border-radius:20px; padding:32px 28px; box-shadow:0 12px 32px rgba(17,33,26,0.06); border:1px solid var(--line); }
+    .top { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:18px; border-bottom:1px solid var(--line); margin-bottom:22px; flex-wrap:wrap; }
     .brand { display:flex; align-items:center; gap:10px; font-family:"Plus Jakarta Sans",sans-serif; font-weight:800; font-size:18px; color:var(--ink); text-decoration:none; letter-spacing:-0.02em; }
     .mark { width:34px; height:34px; border-radius:10px; background:var(--green); color:#fff; display:grid; place-items:center; font-size:16px; }
     .nav { font-size:13px; display:flex; gap:16px; }
@@ -23,42 +24,75 @@
     .nav a:hover { text-decoration:underline; }
     h1 { font-family:"Plus Jakarta Sans",sans-serif; font-size:28px; margin:0 0 6px; letter-spacing:-0.02em; }
     .updated { color:var(--muted); font-size:13px; margin:0 0 22px; }
-    h2 { font-family:"Plus Jakarta Sans",sans-serif; font-size:17px; margin:24px 0 8px; letter-spacing:-0.01em; }
+    h2 { font-family:"Plus Jakarta Sans",sans-serif; font-size:17px; margin:26px 0 8px; letter-spacing:-0.01em; }
     p, li { color:#2f3b35; font-size:14px; }
-    ul { padding-left:20px; }
+    ul { padding-left:20px; margin:8px 0 12px; }
+    li { margin-bottom:6px; }
+    a { color:var(--green-deep); }
+    .foot { margin-top:28px; padding-top:16px; border-top:1px solid var(--line); font-size:12px; color:var(--muted); display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+    @media (max-width:480px) { .card { padding:22px 18px; border-radius:16px; } h1 { font-size:24px; } }
   </style>
 </head>
 <body>
   <main class="card">
     <div class="top">
       <a class="brand" href="/"><span class="mark">B</span>Bitacorner</a>
-      <nav class="nav">
+      <nav class="nav" aria-label="Legal navigation">
         <a href="/">Home</a>
-        <a href="/privacy.html">Privacy</a>
+        <a href="/privacy.html">Privacy Policy</a>
       </nav>
     </div>
     <h1>Terms of Service</h1>
-    <p class="updated">Effective Date: December 14, 2026 &middot; Website: <a href="https://bitacorn.cfd">https://bitacorn.cfd</a></p>
+    <p class="updated">Effective Date: December 14, 2026 &middot; Last Updated: December 20, 2026 &middot; Operator: Bitacorner (<a href="https://bitacorn.cfd">https://bitacorn.cfd</a>)</p>
 
-    <p>By accessing or using Bitacorner (<a href="https://bitacorn.cfd">https://bitacorn.cfd</a>), you agree to these Terms of Service.</p>
+    <p>Welcome to Bitacorner. By accessing or using <a href="https://bitacorn.cfd">https://bitacorn.cfd</a>, our Progressive Web App, or any related features (the "Service"), you agree to these Terms of Service and our <a href="/privacy.html">Privacy Policy</a>.</p>
 
-    <h2>1. Acceptable Use</h2>
+    <h2>1. Eligibility &amp; Accounts</h2>
     <ul>
-      <li>You are responsible for the profiles, posts, videos, meetups, and messages you share on Bitacorner.</li>
-      <li>Do not post unlawful, abusive, infringing, fraudulent, or harmful content, or attempt unauthorized access to other users' data.</li>
+      <li>You must be at least <strong>13 years old</strong> to create an account or use Bitacorner.</li>
+      <li>Sign-in uses Google Authentication. You are responsible for keeping your Google account secure and for all activity conducted through your Bitacorner profile.</li>
+      <li>Do not impersonate another person, misrepresent your identity, or create accounts for fraudulent or abusive purposes.</li>
     </ul>
 
-    <h2>2. Accounts &amp; Connected Services</h2>
-    <p>Sign-in is provided through Google Authentication. Optional integrations with Google Drive and Google Workspace run only with your explicit authorization and may be disconnected at any time.</p>
+    <h2>2. Acceptable Use &amp; Community Safety</h2>
+    <p>When using Bitacorner, you agree not to:</p>
+    <ul>
+      <li>Post or stream unlawful, harassing, hateful, threatening, deceptive, spam, sexually explicit, or harmful material.</li>
+      <li>Upload content that infringes copyrights, trademarks, privacy rights, or other third-party intellectual property rights.</li>
+      <li>Attempt to bypass security rules, access another user's private data, disrupt servers, scrape accounts, or upload malicious files.</li>
+    </ul>
+    <p>Bitacorner provides member blocking and moderation tools. We may remove content or restrict accounts that violate these Terms or pose a safety risk.</p>
 
-    <h2>3. Content Ownership</h2>
-    <p>You retain ownership of the content you create and post on Bitacorner. By posting public content, you grant Bitacorner permission to display that content to users of the platform.</p>
+    <h2>3. User Content, Video Uploads &amp; Live Streams</h2>
+    <ul>
+      <li><strong>Ownership:</strong> You retain full ownership of the profiles, posts, images, videos, comments, meetups, and messages you create.</li>
+      <li><strong>License to Operate:</strong> By posting content to Bitacorner, you grant us a limited, non-exclusive license to host, store (including via Cloudflare R2 and Firebase), process, and display that content according to the visibility setting you choose (Public or Followers only).</li>
+      <li><strong>Video Limits &amp; Availability:</strong> Timeline video uploads currently support files up to 60 minutes and 4 GB in supported formats. We may remove expired, corrupted, or policy-violating media.</li>
+      <li><strong>Live Streams &amp; External Links:</strong> Live stream hosts are responsible for their sessions, Q&amp;A moderation, and any third-party stream links (such as Google Meet, YouTube Live, Zoom, or Twitch). Only share HTTPS links you are authorized to distribute.</li>
+    </ul>
 
-    <h2>4. Service Availability</h2>
-    <p>Bitacorner is provided "as is" without warranties of uninterrupted availability. We may update features or remove violating content to keep the community safe.</p>
+    <h2>4. Google Workspace &amp; Third-Party Services</h2>
+    <p>Optional integrations with Google Drive, Calendar, Meet, Tasks, Docs, Sheets, Slides, Forms, Classroom, Contacts, Chat, and Google Maps run only after your explicit authorization. You may revoke access anytime in Settings or via <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a>. Third-party platforms are governed by their own terms and privacy policies.</p>
 
-    <h2>5. Contact</h2>
-    <p>Questions about these Terms can be sent to <a href="mailto:muyimbwad3@gmail.com">muyimbwad3@gmail.com</a>.</p>
+    <h2>5. Meetups, Requests &amp; Wallet Views</h2>
+    <p>Bitacorner helps members coordinate conversations, meetups, and activity summaries. We do not supervise in-person meetups and are not responsible for disputes, losses, or independent financial arrangements made between members or on third-party sites. Use reasonable judgment when meeting or transacting with others.</p>
+
+    <h2>6. Account Termination &amp; Content Deletion</h2>
+    <p>You may stop using Bitacorner, delete your content inside the app, or request full account deletion anytime by emailing <a href="mailto:muyimbwad3@gmail.com">muyimbwad3@gmail.com</a>. We may suspend or terminate access if these Terms are breached or if required by law.</p>
+
+    <h2>7. Disclaimers &amp; Limitation of Liability</h2>
+    <p>Bitacorner is provided <strong>"as is"</strong> and <strong>"as available"</strong> without warranties of uninterrupted, error-free, or permanent availability. To the maximum extent permitted by applicable law, Bitacorner and its operator are not liable for indirect, incidental, special, or consequential damages resulting from your use of the Service or third-party links.</p>
+
+    <h2>8. Changes to These Terms</h2>
+    <p>We may update these Terms periodically to reflect new features or legal requirements. Continuing to use Bitacorner after an update means you accept the revised Terms.</p>
+
+    <h2>9. Contact</h2>
+    <p>Questions, abuse reports, or legal notices can be sent to <a href="mailto:muyimbwad3@gmail.com">muyimbwad3@gmail.com</a>.</p>
+
+    <footer class="foot">
+      <span>&copy; 2026 Bitacorner &middot; bitacorn.cfd</span>
+      <span><a href="/privacy.html">Privacy Policy</a> &middot; <a href="/">Return to Bitacorner</a></span>
+    </footer>
   </main>
 </body>
 </html>

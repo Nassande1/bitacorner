@@ -84,6 +84,7 @@ import {
   createPresignedR2PutUrl,
   deleteObjectFromR2,
   fetchObjectFromR2,
+  findR2ObjectKeyByPrefix,
   getR2Config,
   resolveSafeR2Mime,
   uploadFileToR2,
@@ -1282,7 +1283,7 @@ async function runR2AutoSync(): Promise<{
         const videoFilePath = dataPathForVideo(meta.videoId);
         const stat = await fs.promises.stat(videoFilePath);
         if (!stat.isFile() || stat.size <= 0) continue;
-        const key = buildR2ObjectKey(cfg.folderPrefix, `${meta.videoId}_${meta.fileName}`, meta.mimeType);
+        const key = buildR2ObjectKey(cfg.folderPrefix, meta.videoId, meta.mimeType || 'video/mp4');
         await uploadFileToR2({
           config: cfg,
           objectKey: key,
@@ -1621,7 +1622,7 @@ app.post('/api/videos/complete/:uploadId', requireFirebaseUser, async (req: Auth
     if (r2Cfg.configured) {
       try {
         const videoFilePath = dataPathForVideo(meta.videoId);
-        const key = buildR2ObjectKey(r2Cfg.folderPrefix, `${meta.videoId}_${meta.fileName}`, meta.mimeType);
+        const key = buildR2ObjectKey(r2Cfg.folderPrefix, meta.videoId, meta.mimeType || 'video/mp4');
         const uploadedR2 = await uploadFileToR2({
           config: r2Cfg,
           objectKey: key,
@@ -1747,14 +1748,33 @@ app.get('/api/videos/:videoId/info', async (req, res) => {
 
   const r2Cfg = getR2Config();
   if (r2Cfg.configured && isValidVideoId(videoId)) {
-    const r2Key = meta?.r2ObjectKey || buildR2ObjectKey(r2Cfg.folderPrefix, `${videoId}.mp4`, 'video/mp4');
     try {
-      const r2Res = await fetchObjectFromR2({
+      const candidateKey =
+        meta?.r2ObjectKey || buildR2ObjectKey(r2Cfg.folderPrefix, videoId, meta?.mimeType || 'video/mp4');
+      let resolvedKey = candidateKey;
+      let r2Res = await fetchObjectFromR2({
         config: r2Cfg,
-        objectKey: r2Key,
+        objectKey: resolvedKey,
         method: 'HEAD',
       });
+      if (!r2Res) {
+        const foundKey = await findR2ObjectKeyByPrefix({
+          config: r2Cfg,
+          prefix: `${r2Cfg.folderPrefix}/${videoId}`,
+        });
+        if (foundKey && foundKey !== resolvedKey) {
+          resolvedKey = foundKey;
+          r2Res = await fetchObjectFromR2({
+            config: r2Cfg,
+            objectKey: resolvedKey,
+            method: 'HEAD',
+          });
+        }
+      }
       if (r2Res) {
+        if (meta && !meta.r2ObjectKey) {
+          setVideoR2ObjectKey(videoId, resolvedKey);
+        }
         const sizeHeader = Number(r2Res.headers.get('content-length') || '0');
         res.json({
           videoId,
@@ -1763,7 +1783,7 @@ app.get('/api/videos/:videoId/info', async (req, res) => {
           mimeType: meta?.mimeType || r2Res.headers.get('content-type') || 'video/mp4',
           durationSec: meta?.durationSec || 0,
           source: 'r2',
-          ...(buildR2PublicUrl(r2Cfg, r2Key) ? { publicUrl: buildR2PublicUrl(r2Cfg, r2Key) } : {}),
+          ...(buildR2PublicUrl(r2Cfg, resolvedKey) ? { publicUrl: buildR2PublicUrl(r2Cfg, resolvedKey) } : {}),
         });
         return;
       }
@@ -1874,16 +1894,36 @@ app.get('/api/videos/:videoId/stream', async (req, res) => {
   if (!localFound) {
     const r2Cfg = getR2Config();
     if (r2Cfg.configured && isValidVideoId(videoId)) {
-      const r2Key = meta?.r2ObjectKey || buildR2ObjectKey(r2Cfg.folderPrefix, `${videoId}.mp4`, 'video/mp4');
       try {
         const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : undefined;
-        const r2Res = await fetchObjectFromR2({
+        const candidateKey =
+          meta?.r2ObjectKey || buildR2ObjectKey(r2Cfg.folderPrefix, videoId, meta?.mimeType || 'video/mp4');
+        let resolvedKey = candidateKey;
+        let r2Res = await fetchObjectFromR2({
           config: r2Cfg,
-          objectKey: r2Key,
+          objectKey: resolvedKey,
           rangeHeader,
           method: req.method === 'HEAD' ? 'HEAD' : 'GET',
         });
+        if (!r2Res) {
+          const foundKey = await findR2ObjectKeyByPrefix({
+            config: r2Cfg,
+            prefix: `${r2Cfg.folderPrefix}/${videoId}`,
+          });
+          if (foundKey && foundKey !== resolvedKey) {
+            resolvedKey = foundKey;
+            r2Res = await fetchObjectFromR2({
+              config: r2Cfg,
+              objectKey: resolvedKey,
+              rangeHeader,
+              method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+            });
+          }
+        }
         if (r2Res) {
+          if (meta && !meta.r2ObjectKey) {
+            setVideoR2ObjectKey(videoId, resolvedKey);
+          }
           res.status(r2Res.status);
           res.setHeader('Accept-Ranges', 'bytes');
           res.setHeader('Content-Type', meta?.mimeType || r2Res.headers.get('content-type') || 'video/mp4');
@@ -2241,6 +2281,45 @@ app.get('/.well-known/assetlinks.json', (_req, res) => {
     },
   ]);
 });
+
+app.get(
+  ['/privacy', '/privacy.html', '/privacy-policy', '/privacy-policy.html'],
+  (_req, res) => {
+    for (const candidate of [
+      path.resolve('public/privacy.html'),
+      path.resolve('dist/privacy.html'),
+    ]) {
+      if (fs.existsSync(candidate)) {
+        res.type('text/html');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.sendFile(candidate);
+        return;
+      }
+    }
+    res.status(404).type('text/plain').send('Privacy Policy not found');
+  }
+);
+
+app.get(
+  ['/terms', '/terms.html', '/terms-of-service', '/terms-of-service.html'],
+  (_req, res) => {
+    for (const candidate of [
+      path.resolve('public/terms.html'),
+      path.resolve('dist/terms.html'),
+    ]) {
+      if (fs.existsSync(candidate)) {
+        res.type('text/html');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.sendFile(candidate);
+        return;
+      }
+    }
+    res.status(404).type('text/plain').send('Terms of Service not found');
+  }
+);
+
+app.get('/public/privacy.html', (_req, res) => res.redirect(301, '/privacy.html'));
+app.get('/public/terms.html', (_req, res) => res.redirect(301, '/terms.html'));
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found' });

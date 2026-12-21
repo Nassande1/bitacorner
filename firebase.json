@@ -39,7 +39,27 @@
         ]
       }
     ],
+    "redirects": [
+      {
+        "source": "/public/privacy.html",
+        "destination": "/privacy.html",
+        "type": 301
+      },
+      {
+        "source": "/public/terms.html",
+        "destination": "/terms.html",
+        "type": 301
+      }
+    ],
     "rewrites": [
+      {
+        "source": "/privacy-policy",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/terms-of-service",
+        "destination": "/terms.html"
+      },
       {
         "source": "**",
         "destination": "/index.html"

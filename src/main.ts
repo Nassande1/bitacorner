@@ -5501,7 +5501,10 @@ async function renderTimeline(queryText = '', skipFetch = false): Promise<void> 
         });
 
         await createPost(publicProfile, text, visibility, {
-          videoUrl: uploaded.streamUrl,
+          videoUrl:
+            uploaded.r2PublicUrl && uploaded.r2PublicUrl.startsWith('https://')
+              ? uploaded.r2PublicUrl
+              : uploaded.streamUrl,
           videoMime: uploaded.mimeType,
           videoSize: uploaded.size,
           videoDurationSec: uploaded.durationSec,

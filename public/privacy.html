@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#12b981">
   <title>Privacy Policy — Bitacorner</title>
-  <meta name="description" content="Privacy Policy for Bitacorner (bitacorn.cfd).">
+  <meta name="description" content="Privacy Policy for Bitacorner (https://bitacorn.cfd), explaining data collection, Google API Limited Use, Cloudflare R2 media storage, live streams, and deletion rights.">
+  <link rel="canonical" href="https://bitacorn.cfd/privacy.html">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,8 +15,8 @@
     :root { --green:#12b981; --green-deep:#087c58; --paper:#f7f6f2; --ink:#17211e; --muted:#5c6a63; --line:#e3e8e5; }
     * { box-sizing:border-box; }
     body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.65 "DM Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; padding:28px 16px; }
-    .card { max-width:740px; margin:0 auto; background:#fff; border-radius:20px; padding:32px 28px; box-shadow:0 12px 32px rgba(17,33,26,0.06); border:1px solid var(--line); }
-    .top { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:18px; border-bottom:1px solid var(--line); margin-bottom:22px; }
+    .card { max-width:760px; margin:0 auto; background:#fff; border-radius:20px; padding:32px 28px; box-shadow:0 12px 32px rgba(17,33,26,0.06); border:1px solid var(--line); }
+    .top { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:18px; border-bottom:1px solid var(--line); margin-bottom:22px; flex-wrap:wrap; }
     .brand { display:flex; align-items:center; gap:10px; font-family:"Plus Jakarta Sans",sans-serif; font-weight:800; font-size:18px; color:var(--ink); text-decoration:none; letter-spacing:-0.02em; }
     .mark { width:34px; height:34px; border-radius:10px; background:var(--green); color:#fff; display:grid; place-items:center; font-size:16px; }
     .nav { font-size:13px; display:flex; gap:16px; }
@@ -23,55 +24,86 @@
     .nav a:hover { text-decoration:underline; }
     h1 { font-family:"Plus Jakarta Sans",sans-serif; font-size:28px; margin:0 0 6px; letter-spacing:-0.02em; }
     .updated { color:var(--muted); font-size:13px; margin:0 0 22px; }
-    h2 { font-family:"Plus Jakarta Sans",sans-serif; font-size:17px; margin:24px 0 8px; letter-spacing:-0.01em; }
+    h2 { font-family:"Plus Jakarta Sans",sans-serif; font-size:17px; margin:26px 0 8px; letter-spacing:-0.01em; }
     p, li { color:#2f3b35; font-size:14px; }
-    ul { padding-left:20px; }
-    .note { background:#eefaf4; border:1px solid #ccebd9; border-radius:12px; padding:14px 16px; margin-top:16px; font-size:13px; color:var(--green-deep); }
+    ul { padding-left:20px; margin:8px 0 12px; }
+    li { margin-bottom:6px; }
+    a { color:var(--green-deep); }
+    .note { background:#eefaf4; border:1px solid #ccebd9; border-radius:12px; padding:14px 16px; margin-top:12px; font-size:13px; color:var(--green-deep); }
+    .foot { margin-top:28px; padding-top:16px; border-top:1px solid var(--line); font-size:12px; color:var(--muted); display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+    @media (max-width:480px) { .card { padding:22px 18px; border-radius:16px; } h1 { font-size:24px; } }
   </style>
 </head>
 <body>
   <main class="card">
     <div class="top">
       <a class="brand" href="/"><span class="mark">B</span>Bitacorner</a>
-      <nav class="nav">
+      <nav class="nav" aria-label="Legal navigation">
         <a href="/">Home</a>
-        <a href="/terms.html">Terms</a>
+        <a href="/terms.html">Terms of Service</a>
       </nav>
     </div>
     <h1>Privacy Policy</h1>
-    <p class="updated">Effective Date: December 14, 2026 &middot; Website: <a href="https://bitacorn.cfd">https://bitacorn.cfd</a></p>
+    <p class="updated">Effective Date: December 14, 2026 &middot; Last Updated: December 20, 2026 &middot; Operator: Bitacorner (<a href="https://bitacorn.cfd">https://bitacorn.cfd</a>)</p>
 
-    <p>Bitacorner ("we", "our", or "the App") helps users discover creators, experts, meetups, and community updates. This Privacy Policy explains how Bitacorner collects, uses, stores, and protects your information.</p>
+    <p>Bitacorner ("we", "our", or "the Service") helps people discover creators, specialists, local meetups, video posts, and live study or community sessions. This Privacy Policy explains what information we collect, why we use it, where it is stored, and how you can control or delete it.</p>
 
     <h2>1. Information We Collect</h2>
     <ul>
-      <li><strong>Google Account Information:</strong> When you sign in with Google, we receive your name, email address, unique user ID, and profile photo URL from Google / Firebase Authentication. Your email is stored in your private profile and is not shown publicly unless you choose to share it.</li>
-      <li><strong>User-Generated Content:</strong> Public profile details (display name, username, bio, category), timeline posts, images, videos, meetup listings, comments, follows, and direct messages you create in Bitacorner.</li>
-      <li><strong>Optional Google Workspace &amp; Google Drive Connections:</strong> Only if you explicitly choose to connect Google Drive backup or Google Workspace tools inside Bitacorner, the app requests OAuth tokens to perform the actions you initiate (such as saving a personal JSON backup to your own Google Drive, creating/reading your Calendar events, Tasks, Docs, Sheets, Slides, Forms, Classroom items, Meet spaces, Contacts, or Chat messages).</li>
+      <li><strong>Google Account &amp; Sign-In Data:</strong> When you sign in with Google via Firebase Authentication, we receive your display name, email address, unique user ID, and profile photo URL. Your email address is stored in your private account profile and is not displayed publicly unless you choose to share it.</li>
+      <li><strong>Profile &amp; Community Content:</strong> Public profile details (name, username, bio, primary category, availability status), Timeline posts, comments, likes, ratings, follows, block lists, meetup listings, RSVPs, chat requests, and direct messages you choose to create.</li>
+      <li><strong>Media Uploads (Videos, Photos &amp; Audio):</strong> Files you upload on Bitacorner (including Timeline videos up to 60 minutes / 4 GB) may be processed by our server and stored in <strong>Cloudflare R2</strong> object storage (bucket <code>bitacorner-media</code> under <code>uploads/</code>), and optionally archived to your connected Google Drive or configured backup storage so playback stays reliable across devices.</li>
+      <li><strong>Live Streams &amp; Q&amp;A Chat:</strong> When you host or join a live stream room, we store the room title, category, description, visibility, optional HTTPS stream link (such as YouTube Live, Google Meet, Zoom, or Twitch), live chat and Question messages, and active viewer presence. Local camera or screen previews inside the host studio remain on your device unless you actively broadcast through a linked third-party video service.</li>
+      <li><strong>Optional Location &amp; Maps Data:</strong> If you use meetup locations or place search powered by Google Maps Platform, search queries or selected coordinates are sent to Google Maps to display venues and directions. We do not track your background GPS location continuously.</li>
+      <li><strong>Optional Push Notifications &amp; Offline Cache:</strong> If you enable background push notifications, we store your browser's Web Push subscription endpoint and encryption keys solely to deliver notifications. As a Progressive Web App (PWA), Bitacorner also caches app assets and temporary preferences locally in your browser for offline reliability and faster loading.</li>
+      <li><strong>Optional Google Drive &amp; Google Workspace Connections:</strong> Only when you explicitly connect Google Drive backup or Google Workspace tools inside Bitacorner do we request OAuth tokens to perform actions you initiate (such as creating a Google Meet link for a live stream, saving a personal backup to your Google Drive, or reading/creating Calendar events, Tasks, Docs, Sheets, Slides, Forms, Classroom items, Contacts, or Chat messages).</li>
     </ul>
 
     <h2>2. How We Use Information</h2>
     <ul>
-      <li>To authenticate your account and display your profile, posts, meetups, and chats.</li>
-      <li>To execute explicit Google Workspace or Google Drive backup actions you trigger in the app.</li>
-      <li>To maintain safety, prevent abuse, and enforce community moderation and block lists.</li>
+      <li>To authenticate your account, keep sessions synced across devices, and render your profile, posts, meetups, live rooms, and messages.</li>
+      <li>To store, stream, and delete media files you upload, and to deliver optional background notifications you turn on.</li>
+      <li>To perform only the Google Drive backup or Google Workspace actions you explicitly trigger.</li>
+      <li>To protect the platform, prevent spam or abuse, enforce block lists, and troubleshoot technical errors.</li>
     </ul>
 
     <h2>3. Google API Services User Data Policy (Limited Use)</h2>
     <div class="note">
-      Bitacorner's use and transfer to any other app of information received from Google APIs adheres to the
+      Bitacorner's use and transfer to any other app of information received from Google APIs will adhere to the
       <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>,
-      including the <strong>Limited Use</strong> requirements. Google Workspace and Google Drive data is never sold, never shared with third-party advertisers, and never used to train generalized AI or machine-learning models.
+      including the <strong>Limited Use</strong> requirements. Google user data is used exclusively to provide and improve user-facing features you request in Bitacorner. We never sell Google user data, never use it for advertising or retargeting, never allow unauthorized human access to it, and never use it to train generalized AI or machine-learning models.
     </div>
 
-    <h2>4. Data Storage, Retention, and Deletion</h2>
-    <p>Account profiles, posts, and chats are stored securely using Google Firebase (Firestore &amp; Firebase Authentication). Optional personal Google Drive backups are saved into your own Google Drive under a dedicated app folder. You can disconnect Google Drive or Workspace permissions at any time inside Bitacorner Settings or from your <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a> page, and you may request account/data deletion by contacting us.</p>
+    <h2>4. Third-Party Infrastructure &amp; Sharing</h2>
+    <p>We do not sell your personal information. We rely only on core service providers needed to operate Bitacorner:</p>
+    <ul>
+      <li><strong>Google Firebase (Authentication &amp; Cloud Firestore):</strong> Account sign-in, profiles, posts, live stream rooms, chat messages, and security rules.</li>
+      <li><strong>Cloudflare R2:</strong> Encrypted object storage and fast range streaming for uploaded media files.</li>
+      <li><strong>Google Maps Platform &amp; Google Workspace APIs:</strong> Used only when you engage with maps, meetups, Meet links, Drive backups, or Workspace tools.</li>
+      <li><strong>External Video Links:</strong> If you open a YouTube, Google Meet, Zoom, or Twitch link from a live room, that third-party service's own privacy policy applies.</li>
+    </ul>
 
-    <h2>5. Sharing of Information</h2>
-    <p>We do not sell your personal information. Public profile details and public posts are visible to other Bitacorner visitors as configured by you. Private direct messages and private account details are restricted to authorized participants and account owners.</p>
+    <h2>5. Data Security, Retention &amp; Deletion</h2>
+    <p>All connections use HTTPS encryption, server-side secrets (including Cloudflare R2 credentials) remain strictly on the server, and Firestore access is protected by per-user security rules. We retain your data while your account is active or as needed to operate the Service. You may:</p>
+    <ul>
+      <li>Delete individual posts, videos, live streams, messages, or meetups directly inside Bitacorner.</li>
+      <li>Disconnect Google Drive or Google Workspace access anytime inside Bitacorner Settings or from your <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a> page.</li>
+      <li>Request full account and personal data deletion by emailing <a href="mailto:muyimbwad3@gmail.com">muyimbwad3@gmail.com</a> from your registered Google address. We process verified deletion requests within <strong>30 days</strong>.</li>
+    </ul>
 
-    <h2>6. Contact Us</h2>
-    <p>For privacy questions, data access, or deletion requests, contact the Bitacorner administrator at <a href="mailto:muyimbwad3@gmail.com">muyimbwad3@gmail.com</a>.</p>
+    <h2>6. Children's Privacy</h2>
+    <p>Bitacorner is not directed to children under 13 years of age, and we do not knowingly collect personal information from children under 13. If you believe a child has provided personal data, please contact us so we can remove it promptly.</p>
+
+    <h2>7. Changes to This Policy</h2>
+    <p>We may update this Privacy Policy as Bitacorner adds or changes features. The "Last Updated" date at the top of this page reflects the latest revision.</p>
+
+    <h2>8. Contact Us</h2>
+    <p>For privacy questions, data access requests, or deletion requests, email the Bitacorner administrator at <a href="mailto:muyimbwad3@gmail.com">muyimbwad3@gmail.com</a>.</p>
+
+    <footer class="foot">
+      <span>&copy; 2026 Bitacorner &middot; bitacorn.cfd</span>
+      <span><a href="/terms.html">Terms of Service</a> &middot; <a href="/">Return to Bitacorner</a></span>
+    </footer>
   </main>
 </body>
 </html>
