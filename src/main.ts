@@ -6418,39 +6418,43 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     contentEl.innerHTML = `
       <div class="chat-thread-shell">
         <div class="chat-thread-header">
-          <div class="chat-thread-peer">
-            <button class="icon-btn" id="chat-back-btn" aria-label="Back to messages">←</button>
-            <span class="avatar-large" style="width:40px;height:40px;border-radius:50%;font-size:14px;flex:none">${chat.isGroup ? 'G' : avatarHtml(displayTitle, getMemberPhotoUrl(peerProfile?.uid, peerProfile?.photoUrl))}</span>
-            <div style="min-width:0">
+          <div class="chat-thread-header-top">
+            <div class="chat-thread-peer">
+              <button class="icon-btn chat-back-btn" id="chat-back-btn" aria-label="Back to messages">←</button>
+              <span class="avatar-large chat-peer-avatar">${chat.isGroup ? 'G' : avatarHtml(displayTitle, getMemberPhotoUrl(peerProfile?.uid, peerProfile?.photoUrl))}</span>
+              <div class="chat-peer-meta">
+                ${
+                  chat.isGroup
+                    ? `<button type="button" id="chat-header-info" class="chat-header-info-btn">
+                        <b class="chat-peer-name">${escapeHtml(displayTitle)}</b>
+                        <div id="chat-group-subtitle" class="chat-peer-sub">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : `${chat.participantIds.length} members · View ›`}</div>
+                       </button>`
+                    : `<button type="button" id="chat-header-info" class="chat-header-info-btn">
+                        <b class="chat-peer-name">${escapeHtml(displayTitle)}</b>
+                        <div id="chat-peer-status" class="chat-peer-status">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : renderPresenceHtml(peerProfile)}</div>
+                       </button>`
+                }
+              </div>
+            </div>
+            <div class="chat-thread-primary-actions">
               ${
-                chat.isGroup
-                  ? `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
-                      <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
-                      <div id="chat-group-subtitle" style="font-size:11px;color:var(--blue);font-weight:600">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : `${chat.participantIds.length} members · View ›`}</div>
+                !chat.isGroup && peerProfile
+                  ? `<button type="button" class="icon-btn chat-call-btn" id="chat-voice-call-btn" aria-label="Voice call ${escapeHtml(displayTitle)}" title="Voice call">
+                       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                     </button>
+                     <button type="button" class="icon-btn chat-call-btn" id="chat-video-call-btn" aria-label="Video call ${escapeHtml(displayTitle)}" title="Video call">
+                       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
                      </button>`
-                  : `<button type="button" id="chat-header-info" style="border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer">
-                      <b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(displayTitle)}</b>
-                      <div id="chat-peer-status" style="margin-top:2px">${initialTyping ? renderTypingIndicatorHtml(initialTyping.label) : renderPresenceHtml(peerProfile)}</div>
-                     </button>`
+                  : ''
               }
+              <button type="button" class="icon-btn chat-more-icon-btn" id="chat-thread-more-btn" aria-label="Chat actions" title="More options">⋯</button>
             </div>
           </div>
           <div class="chat-thread-actions">
-            ${
-              !chat.isGroup && peerProfile
-                ? `<button type="button" class="icon-btn chat-call-btn" id="chat-voice-call-btn" aria-label="Voice call ${escapeHtml(displayTitle)}" title="Voice call">
-                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-                   </button>
-                   <button type="button" class="icon-btn chat-call-btn" id="chat-video-call-btn" aria-label="Video call ${escapeHtml(displayTitle)}" title="Video call">
-                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
-                   </button>`
-                : ''
-            }
             <button type="button" class="btn btn-compact" id="chat-search-toggle-btn" title="Search conversation">Search</button>
             <button type="button" class="btn btn-compact" id="chat-create-meet-btn">+ Meet</button>
             <button type="button" class="btn btn-compact" id="chat-share-place-btn">+ Place</button>
             <button type="button" class="btn btn-compact" id="chat-share-drive-btn">+ Drive</button>
-            <button type="button" class="btn btn-compact" id="chat-thread-more-btn" aria-label="Chat actions">⋯</button>
           </div>
         </div>
         ${isGhostModeEnabled(currentUser.uid) ? `<div class="inbox-ghost-banner"><span>Ghost Mode is ON · Read receipts and typing status hidden</span><button type="button" id="chat-thread-ghost-off">Turn off</button></div>` : ''}
