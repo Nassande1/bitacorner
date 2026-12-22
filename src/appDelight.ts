@@ -364,12 +364,13 @@ export function initAppDelight(deps: AppDelightDeps): void {
 
   const drawSketchTemplate = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
     if (sketchTemplate === 'blank') return;
+    const isDark = document.documentElement.getAttribute('data-resolved-theme') === 'dark';
     ctx.save();
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.18)';
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
+    ctx.strokeStyle = isDark ? 'rgba(238, 244, 241, 0.24)' : 'rgba(15, 23, 42, 0.18)';
+    ctx.fillStyle = isDark ? 'rgba(238, 244, 241, 0.78)' : 'rgba(15, 23, 42, 0.48)';
     ctx.lineWidth = 1.5;
     const compact = w < 460;
-    ctx.font = compact ? '600 10px "DM Sans", sans-serif' : '600 12px "DM Sans", sans-serif';
+    ctx.font = compact ? '600 10px system-ui, sans-serif' : '600 12px system-ui, sans-serif';
     ctx.textAlign = 'center';
 
     if (sketchTemplate === 'mindmap') {
@@ -392,23 +393,23 @@ export function initAppDelight(deps: AppDelightDeps): void {
       }
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.11)';
-      ctx.strokeStyle = 'rgba(16, 185, 129, 0.55)';
+      ctx.fillStyle = isDark ? 'rgba(16, 185, 129, 0.22)' : 'rgba(16, 185, 129, 0.11)';
+      ctx.strokeStyle = isDark ? 'rgba(52, 211, 153, 0.7)' : 'rgba(16, 185, 129, 0.55)';
       ctx.beginPath();
       ctx.roundRect(cx - cw / 2, cy - ch / 2, cw, ch, 12);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = 'rgba(6, 78, 59, 0.88)';
+      ctx.fillStyle = isDark ? '#a7f3d0' : 'rgba(6, 78, 59, 0.88)';
       ctx.fillText(prefs.lang === 'lg' ? 'Omulamwa' : 'Main Topic', cx, cy + 4);
 
       for (const n of nodes) {
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.22)';
+        ctx.fillStyle = isDark ? '#1a2520' : '#ffffff';
+        ctx.strokeStyle = isDark ? 'rgba(238, 244, 241, 0.28)' : 'rgba(15, 23, 42, 0.22)';
         ctx.beginPath();
         ctx.roundRect(n.x - nw / 2, n.y - nh / 2, nw, nh, 10);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.7)';
+        ctx.fillStyle = isDark ? '#eef4f1' : 'rgba(15, 23, 42, 0.7)';
         ctx.fillText(n.label, n.x, n.y + 4);
       }
     } else if (sketchTemplate === 'weekly') {
@@ -434,7 +435,7 @@ export function initAppDelight(deps: AppDelightDeps): void {
       }
     } else if (sketchTemplate === 'grid') {
       const step = 32;
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.09)';
+      ctx.strokeStyle = isDark ? 'rgba(238, 244, 241, 0.12)' : 'rgba(15, 23, 42, 0.09)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let x = step; x < w; x += step) {
@@ -453,16 +454,17 @@ export function initAppDelight(deps: AppDelightDeps): void {
   const renderCanvasStrokes = (canvas: HTMLCanvasElement) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    const isDark = document.documentElement.getAttribute('data-resolved-theme') === 'dark';
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = canvas.width / dpr;
     const h = canvas.height / dpr;
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#fafdfb';
+    ctx.fillStyle = isDark ? '#15201b' : '#fafdfb';
     ctx.fillRect(0, 0, w, h);
 
     // Subtle paper dot grid
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
+    ctx.fillStyle = isDark ? 'rgba(238, 244, 241, 0.12)' : 'rgba(15, 23, 42, 0.08)';
     for (let x = 20; x < w; x += 24) {
       for (let y = 20; y < h; y += 24) {
         ctx.fillRect(x, y, 1.5, 1.5);

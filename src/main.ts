@@ -71,6 +71,14 @@ import { MeetingRoomManager } from './meetingRoom';
 import { initLandingInteractive } from './landingInteractive';
 import { initAppDelight } from './appDelight';
 import {
+  initAppearance,
+  loadAppearance,
+  saveAppearance,
+  type FontMode,
+  type TextScaleMode,
+  type ThemeMode,
+} from './appearance';
+import {
   getBackgroundPushActive,
   getPwaInstallState,
   initPwaSupport,
@@ -10134,6 +10142,7 @@ async function renderAccount(
     const category = publicProfile?.category || 'Not selected';
     const langPref = getSavedLanguageSetting();
     const browserPerm = getBrowserNotificationPermission();
+    const appearancePrefs = loadAppearance();
 
     contentEl.innerHTML = `
       <div class="profile-tabs">
@@ -10168,6 +10177,39 @@ async function renderAccount(
               ? `<div class="account-row no-border" id="row-notif-test"><span class="linkval">Send test push alert</span><span><b>Test</b> <span class="arrow">›</span></span></div>`
               : ''
           }
+        </section>
+        <section class="settings-group">
+          <h4>APPEARANCE &amp; DEVICE</h4>
+          <div class="account-row appearance-row">
+            <span class="label">Theme</span>
+            <div class="appearance-pills" role="group" aria-label="Theme preference">
+              ${(['system', 'light', 'dark'] as ThemeMode[])
+                .map(
+                  (mode) =>
+                    `<button type="button" class="appearance-pill ${appearancePrefs.theme === mode ? 'is-active' : ''}" data-set-theme="${mode}" aria-pressed="${appearancePrefs.theme === mode}">${mode === 'system' ? 'Auto' : mode === 'light' ? 'Light' : 'Dark'}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="account-row appearance-row">
+            <span class="label">Font</span>
+            <div class="appearance-pills" role="group" aria-label="Font preference">
+              <button type="button" class="appearance-pill ${appearancePrefs.font === 'system' ? 'is-active' : ''}" data-set-font="system" aria-pressed="${appearancePrefs.font === 'system'}">Device System</button>
+              <button type="button" class="appearance-pill ${appearancePrefs.font === 'brand' ? 'is-active' : ''}" data-set-font="brand" aria-pressed="${appearancePrefs.font === 'brand'}">Bitacorner</button>
+            </div>
+          </div>
+          <div class="account-row no-border appearance-row">
+            <span class="label">Text size</span>
+            <div class="appearance-pills" role="group" aria-label="Text size preference">
+              ${(['normal', 'large', 'xlarge'] as TextScaleMode[])
+                .map(
+                  (scale) =>
+                    `<button type="button" class="appearance-pill ${appearancePrefs.textScale === scale ? 'is-active' : ''}" data-set-text-scale="${scale}" aria-pressed="${appearancePrefs.textScale === scale}">${scale === 'normal' ? 'Normal' : scale === 'large' ? 'Large' : 'XL'}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+          <p class="appearance-note">Auto follows your phone’s dark mode live. Some Android browsers block vendor theme fonts from websites, so use Text size for easier reading.</p>
         </section>
         <section class="settings-group">
           <h4>STORAGE & LANGUAGE</h4>
@@ -10231,6 +10273,30 @@ async function renderAccount(
 
     document.getElementById('acc-tab-profile')?.addEventListener('click', () => void renderAccount('Profile'));
     document.getElementById('acc-tab-settings')?.addEventListener('click', () => void renderAccount('Settings'));
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-set-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.setTheme as ThemeMode | undefined;
+        if (!mode) return;
+        saveAppearance({ ...loadAppearance(), theme: mode });
+        void renderAccount('Settings');
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-set-font]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const font = btn.dataset.setFont as FontMode | undefined;
+        if (!font) return;
+        saveAppearance({ ...loadAppearance(), font });
+        void renderAccount('Settings');
+      });
+    });
+    contentEl.querySelectorAll<HTMLButtonElement>('[data-set-text-scale]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const textScale = btn.dataset.setTextScale as TextScaleMode | undefined;
+        if (!textScale) return;
+        saveAppearance({ ...loadAppearance(), textScale });
+        void renderAccount('Settings');
+      });
+    });
     contentEl.querySelectorAll('[data-premium]').forEach((el) => el.addEventListener('click', showPremiumFeature));
     document.getElementById('row-edit-photo')?.addEventListener('click', () => openProfilePhotoModal());
     document.getElementById('row-edit-category')?.addEventListener('click', () => openDetailEditor('category'));
@@ -10943,6 +11009,7 @@ initAppDelight({
   },
   onToast: (message) => toast(message),
 });
+initAppearance();
 document.getElementById('aside-instant-meet-btn')?.addEventListener('click', () => {
   openInstantMeetingModal();
 });

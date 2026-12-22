@@ -3,7 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#12b981">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f7f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1411" media="(prefers-color-scheme: dark)">
+<script>
+(function(){try{var r=document.documentElement,raw=localStorage.getItem('bc_appearance_v1'),p=raw?JSON.parse(raw):{},t=p.theme==='light'||p.theme==='dark'?p.theme:'system',f=p.font==='brand'?'brand':'system',s=p.textScale==='large'||p.textScale==='xlarge'?p.textScale:'normal',d=t==='dark'||(t==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);r.setAttribute('data-theme',t);r.setAttribute('data-font',f);r.setAttribute('data-text-scale',s);r.setAttribute('data-resolved-theme',d?'dark':'light');r.style.colorScheme=d?'dark':'light';}catch(e){}})();
+</script>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
