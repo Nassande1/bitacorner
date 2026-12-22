@@ -69,6 +69,7 @@ import {
 } from './meetingLinkUtils';
 import { MeetingRoomManager } from './meetingRoom';
 import { initLandingInteractive } from './landingInteractive';
+import { initAppDelight } from './appDelight';
 import {
   getBackgroundPushActive,
   getPwaInstallState,
@@ -3635,11 +3636,15 @@ function renderSearch(queryText = ''): void {
       <div class="shareline">
         <button type="button" id="search-invite-friends-btn" style="border:0;background:none;padding:0;font:inherit;font-weight:750;color:#327be8;cursor:pointer">${escapeHtml(t('inviteViaLink'))}</button>
         <span class="shareicons">
-          <button data-share="Copy link" title="${escapeHtml(t('copyLink'))}">●</button>
-          <button data-share="Copy link" title="${escapeHtml(t('shareLink'))}">f</button>
-          <button data-share="Copy link" title="${escapeHtml(t('inviteFriends'))}">♥</button>
-          <button data-share="Copy link" title="${escapeHtml(t('shareLink'))}"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg></button>
+          <button data-share="Copy link" title="${escapeHtml(t('copyLink'))}" aria-label="${escapeHtml(t('copyLink'))}"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></button>
+          <button data-share="Copy link" title="${escapeHtml(t('shareLink'))}" aria-label="${escapeHtml(t('shareLink'))}"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98"/><path d="m15.41 6.51-6.82 3.98"/></svg></button>
+          <button data-share="Copy link" title="${escapeHtml(t('inviteFriends'))}" aria-label="${escapeHtml(t('inviteFriends'))}"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg></button>
+          <button data-share="Copy link" title="${escapeHtml(t('shareLink'))}" aria-label="${escapeHtml(t('shareLink'))}"><svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg></button>
         </span>
+      </div>
+      <div class="mobile-corner-bar" aria-label="Interactive tools">
+        <button type="button" class="btn" data-open-corner-sketch>Quick Sketch Pad</button>
+        <button type="button" class="btn" data-surprise-spark-room>Meetup Spark</button>
       </div>`;
 
     if (!currentUser) {
@@ -10930,6 +10935,12 @@ initLandingInteractive({
     void handleGoogleLogin();
   },
   copyText: (text) => copyTextUniversal(text),
+  onToast: (message) => toast(message),
+});
+initAppDelight({
+  onOpenRoom: (roomId, title) => {
+    void meetingRoomManager.open(roomId, { title });
+  },
   onToast: (message) => toast(message),
 });
 document.getElementById('aside-instant-meet-btn')?.addEventListener('click', () => {
