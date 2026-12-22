@@ -8946,73 +8946,69 @@ function openInboxPowerToolsModal(tab: 'scheduled' | 'autoreply' | 'broadcast'):
 
 function renderWallet(which: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw' = activeWalletSubtab): void {
   activeWalletSubtab = which;
-  if (which === 'Withdraw') {
-    contentEl.innerHTML = `
-      <div class="subpage-header">
-        <button class="icon-btn" id="wallet-back" aria-label="Back">←</button>
-        <div class="subpage-header-title">
-          <b>USDT Withdrawal</b>
-          <small>Available balance: $0.00</small>
-        </div>
-      </div>
-      <form class="withdraw-card ws-card" id="withdraw-form" style="padding:20px">
-        <label style="display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;color:var(--blue);font-weight:700">
-          <span style="background:var(--emerald);color:#fff;border-radius:50%;width:26px;height:26px;display:inline-grid;place-items:center">₮</span> USDT (TRC-20)
-        </label>
-        <input type="number" min="0" step="any" placeholder="Amount to Withdraw (USDT)" aria-label="Amount to Withdraw (USDT)">
-        <input type="text" placeholder="USDT (TRC-20) Wallet Address" aria-label="USDT wallet address" style="margin-top:14px">
-        <button class="btn primary" type="submit">Withdraw</button>
-        <p class="subnote">Payouts require an active Premium balance. Your current available balance is $0.00.</p>
-      </form>`;
-    document.getElementById('wallet-back')?.addEventListener('click', () => renderWallet('Transactions'));
-    document.getElementById('withdraw-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      toast('Available balance is $0.00');
-    });
-    return;
-  }
+  const isSelected = (tab: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw') =>
+    which === tab ? 'selected' : '';
+  const activityTitle =
+    which === 'Pending' ? 'Pending payments' :
+    which === 'Earnings' ? 'Earnings' :
+    which === 'Withdraw' ? 'Payouts' : 'Payment activity';
+  const activityMessage =
+    which === 'Pending'
+      ? 'No pending payment records are available. Payment processing is not connected.'
+      : which === 'Earnings'
+        ? 'Earnings are unavailable because no payment provider or account is connected.'
+        : which === 'Withdraw'
+          ? 'Payouts are unavailable because no payment provider or account is connected.'
+          : 'No payment history is available because no payment provider or account is connected.';
 
-  if (which === 'Earnings') {
-    contentEl.innerHTML = `
-      <div class="subpage-header">
-        <button class="icon-btn" id="wallet-back" aria-label="Back">←</button>
-        <div class="subpage-header-title">
-          <b>Earnings</b>
-          <small>All-time creator & session revenue</small>
-        </div>
-      </div>
-      <div class="wallet-hero-card">
-        <div>
-          <div class="wallet-hero-label">All Time Earnings</div>
-          <div class="wallet-balance">$0.00</div>
-        </div>
-      </div>`;
-    document.getElementById('wallet-back')?.addEventListener('click', () => renderWallet('Transactions'));
-    return;
-  }
-
-  const pending = which === 'Pending';
   contentEl.innerHTML = `
-    <div class="wallet-hero-card">
+    <div class="section-head" style="margin-top:8px">
+      <h2>Wallet &amp; payments</h2>
+    </div>
+    <div class="wallet-hero-card" role="status" aria-live="polite">
       <div>
-        <div class="wallet-hero-label">Available Balance</div>
-        <div class="wallet-balance">$0.00</div>
-      </div>
-      <div class="wallet-hero-actions">
-        <button class="btn primary" id="wallet-withdraw">Withdraw Money</button>
-        <button class="btn" id="wallet-earnings">View earnings</button>
+        <div class="wallet-hero-label">Payment account status</div>
+        <div class="wallet-balance" style="font-size:20px">Not connected</div>
+        <p class="subnote" style="margin:8px 0 0">Balance unavailable — this screen is not connected to a payment provider. No money is held or represented here.</p>
       </div>
     </div>
-    <div class="wallet-tabs">
-      <button class="${pending ? '' : 'selected'}" id="wallet-tab-tx">Transactions</button>
-      <button class="${pending ? 'selected' : ''}" id="wallet-tab-pending">Pending</button>
+    <div class="wallet-tabs" role="tablist" aria-label="Wallet sections">
+      <button class="${isSelected('Transactions')}" id="wallet-tab-tx" role="tab" aria-selected="${which === 'Transactions'}">Activity</button>
+      <button class="${isSelected('Pending')}" id="wallet-tab-pending" role="tab" aria-selected="${which === 'Pending'}">Pending</button>
+      <button class="${isSelected('Earnings')}" id="wallet-earnings" role="tab" aria-selected="${which === 'Earnings'}">Earnings</button>
+      <button class="${isSelected('Withdraw')}" id="wallet-withdraw" role="tab" aria-selected="${which === 'Withdraw'}">Payouts</button>
     </div>
-    <div class="wallet-empty">You do not have any ${pending ? 'pending transactions' : 'transactions'} yet <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/></svg></div>`;
+    <section aria-labelledby="wallet-payment-options-title" style="margin-top:18px">
+      <div class="section-head"><h2 id="wallet-payment-options-title">Payment options</h2></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px">
+        <article class="ws-card" style="padding:16px">
+          <h3 style="margin:0 0 8px">Collections</h3>
+          <p class="subnote">Collect from another person. Mobile money, cards and bank transfers are not connected.</p>
+          <button class="btn primary" type="button" disabled aria-disabled="true" style="opacity:.55;cursor:not-allowed">Unavailable — not connected</button>
+        </article>
+        <article class="ws-card" style="padding:16px">
+          <h3 style="margin:0 0 8px">Payouts</h3>
+          <p class="subnote">Withdraw to mobile money, a card or a bank account when a verified provider is connected.</p>
+          <button class="btn primary" type="button" disabled aria-disabled="true" style="opacity:.55;cursor:not-allowed">Unavailable — not connected</button>
+        </article>
+        <article class="ws-card" style="padding:16px">
+          <h3 style="margin:0 0 8px">Transfer to a user</h3>
+          <p class="subnote">User-to-user transfers across supported mobile-money, card or bank rails are not connected.</p>
+          <button class="btn primary" type="button" disabled aria-disabled="true" style="opacity:.55;cursor:not-allowed">Unavailable — not connected</button>
+        </article>
+      </div>
+    </section>
+    <div class="wallet-empty" style="margin-top:18px">
+      <b>${activityTitle}</b>
+      <p style="margin:8px 0 0">${activityMessage}</p>
+      <p style="margin:8px 0 0;font-size:12px">No payment records or balances are loaded in this proposal.</p>
+    </div>
+    <p class="subnote" style="margin-top:14px">Do not enter card numbers, PINs, passwords or one-time codes here. No payment details are requested or stored by this screen.</p>`;
 
-  document.getElementById('wallet-earnings')?.addEventListener('click', () => renderWallet('Earnings'));
-  document.getElementById('wallet-withdraw')?.addEventListener('click', () => renderWallet('Withdraw'));
   document.getElementById('wallet-tab-tx')?.addEventListener('click', () => renderWallet('Transactions'));
   document.getElementById('wallet-tab-pending')?.addEventListener('click', () => renderWallet('Pending'));
+  document.getElementById('wallet-earnings')?.addEventListener('click', () => renderWallet('Earnings'));
+  document.getElementById('wallet-withdraw')?.addEventListener('click', () => renderWallet('Withdraw'));
 }
 
 function renderRequestCardHtml(r: ChatRequestRecord, direction: 'Incoming' | 'Outgoing'): string {
