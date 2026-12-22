@@ -19,6 +19,30 @@ interface PeerMediaState {
   screenSharing: boolean;
 }
 
+export interface MeetingConnectionDiagnostics {
+  offerSent: number;
+  offerFailed: number;
+  offerRollbacks: number;
+  offerDroppedStale: number;
+  answerSent: number;
+  answerFailed: number;
+  iceRestartScheduled: number;
+  iceRestartAttempted: number;
+  iceRestartSucceeded: number;
+  iceRestartExhausted: number;
+  iceRestartCancelled: number;
+  localIceSent: number;
+  localIceFailed: number;
+  remoteIceAdded: number;
+  remoteIceQueued: number;
+  remoteIceFailed: number;
+  remoteIceDroppedStale: number;
+  peersRemovedBySnapshot: number;
+  peersRemovedByLeave: number;
+  staleCallbacksIgnored: number;
+  lastReconnectOutcome: 'none' | 'reconciled' | 'session_expired' | 'http_error' | 'network_error';
+}
+
 interface RemotePeerState {
   peerId: string;
   name: string;
@@ -34,6 +58,12 @@ interface RemotePeerState {
   pendingForceNegotiate: boolean;
   needsOfferRecovery: boolean;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
+  iceRestartRetryTimer: ReturnType<typeof setTimeout> | null;
+  iceRestartAttempts: number;
+  consecutiveIceFailures: number;
+  activeOfferSeq: number;
+  pendingIceRestartOfferSeq: number | null;
+  disposed: boolean;
 }
 
 interface MeetingChatEntry {
@@ -126,6 +156,33 @@ export class MeetingRoomManager {
   private mediaNotice = '';
   private disconnectGraceMs = 2500;
   private signalRetryDelayMs = 400;
+  private iceRestartRetryBaseMs = 1000;
+  private iceRestartRetryMaxMs = 8000;
+  private maxIceRestartRetries = 3;
+  private maxPendingIceCandidates = 100;
+  private diagnostics: MeetingConnectionDiagnostics = {
+    offerSent: 0,
+    offerFailed: 0,
+    offerRollbacks: 0,
+    offerDroppedStale: 0,
+    answerSent: 0,
+    answerFailed: 0,
+    iceRestartScheduled: 0,
+    iceRestartAttempted: 0,
+    iceRestartSucceeded: 0,
+    iceRestartExhausted: 0,
+    iceRestartCancelled: 0,
+    localIceSent: 0,
+    localIceFailed: 0,
+    remoteIceAdded: 0,
+    remoteIceQueued: 0,
+    remoteIceFailed: 0,
+    remoteIceDroppedStale: 0,
+    peersRemovedBySnapshot: 0,
+    peersRemovedByLeave: 0,
+    staleCallbacksIgnored: 0,
+    lastReconnectOutcome: 'none',
+  };
   private micPermState: 'granted' | 'prompt' | 'denied' | 'unknown' = 'unknown';
   private camPermState: 'granted' | 'prompt' | 'denied' | 'unknown' = 'unknown';
   private permBannerDismissed = false;
@@ -639,7 +696,8 @@ export class MeetingRoomManager {
       this.roomTitle = data.snapshot.title || this.roomTitle;
       this.phase = 'active';
       this.startedAtMs = Date.now();
-      this.applySnapshot(data.snapshot);
+      this.resetDiagnostics();
+      this.applySnapshot(data.snapshot, { reconcileRemovals: true });
       this.renderActiveRoom();
       this.startDurationTimer();
       this.connectEventStream();
@@ -692,10 +750,88 @@ export class MeetingRoomManager {
     }, 1000);
   }
 
+  private resetDiagnostics(): void {
+    this.diagnostics = {
+      offerSent: 0,
+      offerFailed: 0,
+      offerRollbacks: 0,
+      offerDroppedStale: 0,
+      answerSent: 0,
+      answerFailed: 0,
+      iceRestartScheduled: 0,
+      iceRestartAttempted: 0,
+      iceRestartSucceeded: 0,
+      iceRestartExhausted: 0,
+      iceRestartCancelled: 0,
+      localIceSent: 0,
+      localIceFailed: 0,
+      remoteIceAdded: 0,
+      remoteIceQueued: 0,
+      remoteIceFailed: 0,
+      remoteIceDroppedStale: 0,
+      peersRemovedBySnapshot: 0,
+      peersRemovedByLeave: 0,
+      staleCallbacksIgnored: 0,
+      lastReconnectOutcome: 'none',
+    };
+  }
+
+  public getConnectionDiagnostics(): MeetingConnectionDiagnostics {
+    return { ...this.diagnostics };
+  }
+
   private clearPeerDisconnectTimer(peer: RemotePeerState): void {
     if (peer.disconnectTimer !== null) {
       globalThis.clearTimeout(peer.disconnectTimer);
       peer.disconnectTimer = null;
+    }
+  }
+
+  private clearPeerRestartTimer(peer: RemotePeerState, countCancel = false): void {
+    if (peer.iceRestartRetryTimer !== null) {
+      globalThis.clearTimeout(peer.iceRestartRetryTimer);
+      peer.iceRestartRetryTimer = null;
+      if (countCancel) {
+        this.diagnostics.iceRestartCancelled += 1;
+      }
+    }
+  }
+
+  private isCurrentPeerPc(peerId: string, peer: RemotePeerState, pc: RTCPeerConnection | null): boolean {
+    return (
+      this.phase === 'active' &&
+      !peer.disposed &&
+      this.peers.get(peerId) === peer &&
+      pc !== null &&
+      peer.pc === pc
+    );
+  }
+
+  private disposePeer(peerId: string, peer: RemotePeerState): void {
+    peer.disposed = true;
+    this.clearPeerDisconnectTimer(peer);
+    this.clearPeerRestartTimer(peer, true);
+    peer.pendingIce.length = 0;
+    peer.negotiating = false;
+    peer.pendingNegotiation = false;
+    peer.pendingIceRestart = false;
+    peer.pendingForceNegotiate = false;
+    peer.needsOfferRecovery = false;
+    peer.pendingIceRestartOfferSeq = null;
+    peer.activeOfferSeq += 1;
+    peer.connectionState = 'closed';
+    const pc = peer.pc;
+    peer.pc = null;
+    if (pc) {
+      try {
+        pc.close();
+      } catch {
+        // Ignore close error on already-closed peer
+      }
+    }
+    peer.stream = null;
+    if (this.peers.get(peerId) === peer) {
+      this.peers.delete(peerId);
     }
   }
 
@@ -720,6 +856,12 @@ export class MeetingRoomManager {
       pendingForceNegotiate: false,
       needsOfferRecovery: false,
       disconnectTimer: null,
+      iceRestartRetryTimer: null,
+      iceRestartAttempts: 0,
+      consecutiveIceFailures: 0,
+      activeOfferSeq: 0,
+      pendingIceRestartOfferSeq: null,
+      disposed: false,
     };
   }
 
@@ -730,28 +872,31 @@ export class MeetingRoomManager {
     const addedPeerIds: string[] = [];
     const removedPeerIds: string[] = [];
     const activeIds = new Set<string>();
+    const reconcileRemovals = options?.reconcileRemovals ?? true;
     let messagesAdded = false;
 
     for (const p of snapshot.participants) {
       if (p.peerId === this.peerId) continue;
       activeIds.add(p.peerId);
-      if (!this.peers.has(p.peerId)) {
+      const existing = this.peers.get(p.peerId);
+      if (!existing || existing.disposed) {
+        if (existing) {
+          this.disposePeer(p.peerId, existing);
+        }
         this.peers.set(p.peerId, this.createRemotePeerState(p));
         addedPeerIds.push(p.peerId);
       } else {
-        const existing = this.peers.get(p.peerId)!;
         existing.name = p.name;
         existing.media = { ...p.media };
       }
     }
 
-    if (options?.reconcileRemovals) {
+    if (reconcileRemovals) {
       for (const [peerId, peer] of Array.from(this.peers.entries())) {
         if (!activeIds.has(peerId)) {
-          this.clearPeerDisconnectTimer(peer);
-          peer.pc?.close();
-          this.peers.delete(peerId);
+          this.disposePeer(peerId, peer);
           removedPeerIds.push(peerId);
+          this.diagnostics.peersRemovedBySnapshot += 1;
         }
       }
     }
@@ -787,11 +932,13 @@ export class MeetingRoomManager {
       if (this.phase !== 'active' || this.activeEsSymbol !== sourceSymbol) return;
 
       if (res.status === 403) {
+        this.diagnostics.lastReconnectOutcome = 'session_expired';
         this.callbacks.onToast('Meeting session expired — please rejoin.');
         await this.leave();
         return;
       }
       if (!res.ok) {
+        this.diagnostics.lastReconnectOutcome = 'http_error';
         this.callbacks.onToast('Connection interrupted — retrying room sync…');
         return;
       }
@@ -803,20 +950,26 @@ export class MeetingRoomManager {
 
       const diff = this.applySnapshot(data.snapshot, { reconcileRemovals: true });
       this.reconnectAttempt = 0;
+      this.diagnostics.lastReconnectOutcome = 'reconciled';
       this.updateActiveRoomUi();
       if (diff.messagesAdded) {
         this.renderChatMessages();
       }
 
-      for (const peer of this.peers.values()) {
-        const isOfferer = this.shouldInitiateOffer(peer.peerId);
+      const currentPeerIds = Array.from(this.peers.keys());
+      for (const remotePeerId of currentPeerIds) {
+        const peer = this.peers.get(remotePeerId);
+        if (!peer || peer.disposed || this.phase !== 'active' || this.activeEsSymbol !== sourceSymbol) {
+          continue;
+        }
+        const isOfferer = this.shouldInitiateOffer(remotePeerId);
         if (!peer.pc) {
-          await this.ensurePeerConnection(peer.peerId, isOfferer);
+          await this.ensurePeerConnection(remotePeerId, isOfferer);
         } else if (
           peer.needsOfferRecovery ||
           (isOfferer && (peer.connectionState === 'failed' || peer.connectionState === 'disconnected'))
         ) {
-          await this.requestNegotiation(peer.peerId, {
+          await this.requestNegotiation(remotePeerId, {
             iceRestart: isOfferer && (peer.connectionState === 'failed' || peer.connectionState === 'disconnected'),
             forceEvenIfPolite: peer.needsOfferRecovery && !isOfferer,
           });
@@ -828,6 +981,7 @@ export class MeetingRoomManager {
       }
     } catch {
       if (this.phase === 'active' && this.activeEsSymbol === sourceSymbol) {
+        this.diagnostics.lastReconnectOutcome = 'network_error';
         this.callbacks.onToast('Could not sync meeting room — retrying…');
       }
     } finally {
@@ -885,15 +1039,18 @@ export class MeetingRoomManager {
         if (diff.messagesAdded) {
           this.renderChatMessages();
         }
-        for (const peer of this.peers.values()) {
-          const isOfferer = this.shouldInitiateOffer(peer.peerId);
+        const currentPeerIds = Array.from(this.peers.keys());
+        for (const remotePeerId of currentPeerIds) {
+          const peer = this.peers.get(remotePeerId);
+          if (!peer || peer.disposed) continue;
+          const isOfferer = this.shouldInitiateOffer(remotePeerId);
           if (!peer.pc) {
-            void this.ensurePeerConnection(peer.peerId, isOfferer);
+            void this.ensurePeerConnection(remotePeerId, isOfferer);
           } else if (
             peer.needsOfferRecovery ||
             (isOfferer && (peer.connectionState === 'failed' || peer.connectionState === 'disconnected'))
           ) {
-            void this.requestNegotiation(peer.peerId, {
+            void this.requestNegotiation(remotePeerId, {
               iceRestart: isOfferer && (peer.connectionState === 'failed' || peer.connectionState === 'disconnected'),
               forceEvenIfPolite: peer.needsOfferRecovery && !isOfferer,
             });
@@ -911,7 +1068,9 @@ export class MeetingRoomManager {
           peer: { peerId: string; name: string; uid?: string; media: PeerMediaState };
         };
         if (!data.peer || data.peer.peerId === this.peerId) return;
-        if (!this.peers.has(data.peer.peerId)) {
+        const existing = this.peers.get(data.peer.peerId);
+        if (!existing || existing.disposed) {
+          if (existing) this.disposePeer(data.peer.peerId, existing);
           this.peers.set(data.peer.peerId, this.createRemotePeerState(data.peer));
           this.callbacks.onToast(`${data.peer.name} joined`);
         }
@@ -928,10 +1087,10 @@ export class MeetingRoomManager {
         const data = JSON.parse((ev as MessageEvent<string>).data) as { peerId: string };
         const peer = this.peers.get(data.peerId);
         if (!peer) return;
-        this.clearPeerDisconnectTimer(peer);
-        peer.pc?.close();
-        this.peers.delete(data.peerId);
-        this.callbacks.onToast(`${peer.name} left`);
+        const departedName = peer.name;
+        this.disposePeer(data.peerId, peer);
+        this.diagnostics.peersRemovedByLeave += 1;
+        this.callbacks.onToast(`${departedName} left`);
         this.updateActiveRoomUi();
       } catch {
         // Ignore
@@ -997,14 +1156,67 @@ export class MeetingRoomManager {
     this.callbacks.onToast(`Connection signal (${kind}) failed: ${reason}`);
   }
 
+  private scheduleIceRestartRetry(
+    peerId: string,
+    peer: RemotePeerState,
+    expectedPc: RTCPeerConnection,
+    options?: { iceRestart?: boolean; forceEvenIfPolite?: boolean }
+  ): void {
+    if (!this.isCurrentPeerPc(peerId, peer, expectedPc)) {
+      this.diagnostics.staleCallbacksIgnored += 1;
+      return;
+    }
+    if (peer.iceRestartRetryTimer !== null) {
+      return; // Coalesce concurrent retry requests
+    }
+    if (peer.iceRestartAttempts >= this.maxIceRestartRetries) {
+      this.diagnostics.iceRestartExhausted += 1;
+      return;
+    }
+    const attemptIndex = peer.iceRestartAttempts;
+    peer.iceRestartAttempts += 1;
+    const delayMs = Math.min(
+      this.iceRestartRetryBaseMs * 2 ** attemptIndex,
+      this.iceRestartRetryMaxMs
+    );
+    this.diagnostics.iceRestartScheduled += 1;
+    const useIceRestart = options?.iceRestart ?? true;
+    const forceEvenIfPolite = Boolean(options?.forceEvenIfPolite);
+
+    peer.iceRestartRetryTimer = globalThis.setTimeout(() => {
+      peer.iceRestartRetryTimer = null;
+      if (!this.isCurrentPeerPc(peerId, peer, expectedPc)) {
+        this.diagnostics.staleCallbacksIgnored += 1;
+        return;
+      }
+      if (expectedPc.signalingState === 'closed' || expectedPc.connectionState === 'connected') {
+        return;
+      }
+      this.diagnostics.iceRestartAttempted += 1;
+      void this.requestNegotiation(peerId, {
+        iceRestart: useIceRestart,
+        forceEvenIfPolite,
+      });
+    }, delayMs);
+  }
+
   private async sendSignal(
     toPeerId: string,
     kind: 'offer' | 'answer' | 'ice',
-    payload: unknown
+    payload: unknown,
+    shouldContinue?: () => boolean
   ): Promise<boolean> {
-    if (!this.roomId || !this.peerId || !this.peerToken) return false;
+    if (!this.roomId || !this.peerId || !this.peerToken || this.phase !== 'active') return false;
+    if (shouldContinue && !shouldContinue()) {
+      this.diagnostics.staleCallbacksIgnored += 1;
+      return false;
+    }
     let lastReason = 'network error';
     for (let attempt = 1; attempt <= 2; attempt++) {
+      if (this.phase !== 'active' || (shouldContinue && !shouldContinue())) {
+        this.diagnostics.staleCallbacksIgnored += 1;
+        return false;
+      }
       try {
         const res = await fetch(apiUrl(`/api/meetings/${encodeURIComponent(this.roomId)}/signal`), {
           method: 'POST',
@@ -1029,17 +1241,25 @@ export class MeetingRoomManager {
       } catch {
         lastReason = 'network error';
       }
-      if (attempt < 2 && this.signalRetryDelayMs > 0) {
-        await new Promise((r) => globalThis.setTimeout(r, this.signalRetryDelayMs));
+      if (attempt < 2) {
+        if (this.signalRetryDelayMs > 0) {
+          await new Promise((r) => globalThis.setTimeout(r, this.signalRetryDelayMs));
+        }
+        if (this.phase !== 'active' || (shouldContinue && !shouldContinue())) {
+          this.diagnostics.staleCallbacksIgnored += 1;
+          return false;
+        }
       }
     }
-    this.notifySignalFailure(kind, lastReason);
+    if (this.phase === 'active' && (!shouldContinue || shouldContinue())) {
+      this.notifySignalFailure(kind, lastReason);
+    }
     return false;
   }
 
   private async ensurePeerConnection(remotePeerId: string, sendOffer: boolean): Promise<RTCPeerConnection | null> {
     const peer = this.peers.get(remotePeerId);
-    if (!peer) return null;
+    if (!peer || peer.disposed || this.phase !== 'active') return null;
     if (peer.pc) return peer.pc;
 
     const iceServers = await fetchTurnIceServers({
@@ -1049,7 +1269,8 @@ export class MeetingRoomManager {
       peerId: this.peerId,
       peerToken: this.peerToken,
     });
-    if (this.phase !== 'active' || this.peers.get(remotePeerId) !== peer) {
+    if (this.phase !== 'active' || peer.disposed || this.peers.get(remotePeerId) !== peer) {
+      this.diagnostics.staleCallbacksIgnored += 1;
       return null;
     }
     if (peer.pc) return peer.pc;
@@ -1071,12 +1292,45 @@ export class MeetingRoomManager {
     }
 
     pc.addEventListener('icecandidate', (ev) => {
+      if (!this.isCurrentPeerPc(remotePeerId, peer, pc)) {
+        this.diagnostics.staleCallbacksIgnored += 1;
+        return;
+      }
       if (ev.candidate) {
-        void this.sendSignal(remotePeerId, 'ice', ev.candidate.toJSON());
+        const candidateJson = ev.candidate.toJSON();
+        void this.sendSignal(
+          remotePeerId,
+          'ice',
+          candidateJson,
+          () => this.isCurrentPeerPc(remotePeerId, peer, pc)
+        ).then((delivered) => {
+          if (!this.isCurrentPeerPc(remotePeerId, peer, pc)) {
+            this.diagnostics.staleCallbacksIgnored += 1;
+            return;
+          }
+          if (delivered) {
+            this.diagnostics.localIceSent += 1;
+            peer.consecutiveIceFailures = 0;
+          } else {
+            this.diagnostics.localIceFailed += 1;
+            peer.consecutiveIceFailures += 1;
+            if (
+              this.shouldInitiateOffer(remotePeerId) &&
+              peer.consecutiveIceFailures >= 2 &&
+              pc.connectionState !== 'connected'
+            ) {
+              this.scheduleIceRestartRetry(remotePeerId, peer, pc, { iceRestart: true });
+            }
+          }
+        });
       }
     });
 
     pc.addEventListener('track', (ev) => {
+      if (!this.isCurrentPeerPc(remotePeerId, peer, pc)) {
+        this.diagnostics.staleCallbacksIgnored += 1;
+        return;
+      }
       const incoming = ev.streams[0];
       if (incoming) {
         peer.stream = incoming;
@@ -1089,13 +1343,17 @@ export class MeetingRoomManager {
     });
 
     pc.addEventListener('connectionstatechange', () => {
-      if (this.phase !== 'active' || this.peers.get(remotePeerId) !== peer || peer.pc !== pc) {
+      if (!this.isCurrentPeerPc(remotePeerId, peer, pc)) {
+        this.diagnostics.staleCallbacksIgnored += 1;
         return;
       }
       peer.connectionState = pc.connectionState;
       if (pc.connectionState === 'connected') {
         this.clearPeerDisconnectTimer(peer);
+        this.clearPeerRestartTimer(peer, true);
         peer.needsOfferRecovery = false;
+        peer.iceRestartAttempts = 0;
+        peer.consecutiveIceFailures = 0;
       } else if (pc.connectionState === 'failed') {
         this.clearPeerDisconnectTimer(peer);
         this.callbacks.onToast(`Reconnecting connection with ${peer.name}…`);
@@ -1107,9 +1365,7 @@ export class MeetingRoomManager {
           peer.disconnectTimer = globalThis.setTimeout(() => {
             peer.disconnectTimer = null;
             if (
-              this.phase === 'active' &&
-              this.peers.get(remotePeerId) === peer &&
-              peer.pc === pc &&
+              this.isCurrentPeerPc(remotePeerId, peer, pc) &&
               (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')
             ) {
               this.callbacks.onToast(`Reconnecting connection with ${peer.name}…`);
@@ -1134,7 +1390,9 @@ export class MeetingRoomManager {
   ): Promise<void> {
     const peer = this.peers.get(remotePeerId);
     const pc = peer?.pc;
-    if (!peer || !pc || pc.signalingState === 'closed' || this.phase !== 'active') return;
+    if (!peer || !pc || !this.isCurrentPeerPc(remotePeerId, peer, pc) || pc.signalingState === 'closed') {
+      return;
+    }
 
     const isOfferer = this.shouldInitiateOffer(remotePeerId);
     const iceRestart = Boolean(options?.iceRestart);
@@ -1154,46 +1412,101 @@ export class MeetingRoomManager {
     peer.negotiating = true;
     try {
       let useIceRestart = iceRestart;
-      while (this.phase === 'active' && this.peers.get(remotePeerId) === peer && peer.pc === pc) {
+      let useForcePolite = forceEvenIfPolite;
+      while (this.isCurrentPeerPc(remotePeerId, peer, pc)) {
         if (pc.signalingState !== 'stable') {
           peer.pendingNegotiation = true;
           if (useIceRestart) peer.pendingIceRestart = true;
+          if (useForcePolite) peer.pendingForceNegotiate = true;
           break;
         }
         peer.pendingNegotiation = false;
         peer.pendingIceRestart = false;
         peer.pendingForceNegotiate = false;
 
+        const offerSeq = peer.activeOfferSeq + 1;
+        peer.activeOfferSeq = offerSeq;
+        peer.pendingIceRestartOfferSeq = useIceRestart ? offerSeq : null;
+
         const offer = await pc.createOffer({
           ...(useIceRestart ? { iceRestart: true } : {}),
           offerToReceiveAudio: true,
           offerToReceiveVideo: true,
         });
+        if (!this.isCurrentPeerPc(remotePeerId, peer, pc) || peer.activeOfferSeq !== offerSeq) {
+          this.diagnostics.offerDroppedStale += 1;
+          break;
+        }
         await pc.setLocalDescription(offer);
-        const delivered = await this.sendSignal(remotePeerId, 'offer', {
-          type: offer.type,
-          sdp: offer.sdp,
-        });
+        if (!this.isCurrentPeerPc(remotePeerId, peer, pc) || peer.activeOfferSeq !== offerSeq) {
+          this.diagnostics.offerDroppedStale += 1;
+          break;
+        }
+        const delivered = await this.sendSignal(
+          remotePeerId,
+          'offer',
+          {
+            type: offer.type,
+            sdp: offer.sdp,
+          },
+          () => this.isCurrentPeerPc(remotePeerId, peer, pc) && peer.activeOfferSeq === offerSeq
+        );
+        if (!this.isCurrentPeerPc(remotePeerId, peer, pc)) {
+          this.diagnostics.offerDroppedStale += 1;
+          break;
+        }
+        if (peer.activeOfferSeq !== offerSeq) {
+          // Superseded by glare rollback or accepted remote answer while sendSignal was in flight
+          this.diagnostics.offerDroppedStale += 1;
+          break;
+        }
         if (!delivered) {
+          this.diagnostics.offerFailed += 1;
           peer.needsOfferRecovery = true;
           const postFailState = pc.signalingState as RTCSignalingState;
           if (postFailState === 'have-local-offer') {
             try {
               await pc.setLocalDescription({ type: 'rollback' });
+              this.diagnostics.offerRollbacks += 1;
             } catch {
               // Ignore rollback failure if state shifted concurrently
             }
           }
+          if (peer.activeOfferSeq === offerSeq) {
+            peer.activeOfferSeq += 1;
+            peer.pendingIceRestartOfferSeq = null;
+          }
+          if (useIceRestart && (isOfferer || useForcePolite)) {
+            this.scheduleIceRestartRetry(remotePeerId, peer, pc, {
+              iceRestart: true,
+              forceEvenIfPolite: useForcePolite,
+            });
+          }
           break;
+        }
+        this.diagnostics.offerSent += 1;
+        if (useIceRestart) {
+          this.diagnostics.iceRestartSucceeded += 1;
+          this.clearPeerRestartTimer(peer, true);
         }
         peer.needsOfferRecovery = false;
         if (!peer.pendingNegotiation || (pc.signalingState as RTCSignalingState) !== 'stable') {
           break;
         }
         useIceRestart = peer.pendingIceRestart;
+        useForcePolite = peer.pendingForceNegotiate;
       }
     } catch {
-      peer.needsOfferRecovery = true;
+      if (this.isCurrentPeerPc(remotePeerId, peer, pc)) {
+        this.diagnostics.offerFailed += 1;
+        peer.needsOfferRecovery = true;
+        if (iceRestart && (isOfferer || forceEvenIfPolite)) {
+          this.scheduleIceRestartRetry(remotePeerId, peer, pc, {
+            iceRestart: true,
+            forceEvenIfPolite,
+          });
+        }
+      }
     } finally {
       peer.negotiating = false;
     }
@@ -1204,50 +1517,96 @@ export class MeetingRoomManager {
     kind: 'offer' | 'answer' | 'ice',
     payload: RTCSessionDescriptionInit | RTCIceCandidateInit
   ): Promise<void> {
-    if (!this.peers.has(fromPeerId)) {
-      this.peers.set(
-        fromPeerId,
-        this.createRemotePeerState({
-          peerId: fromPeerId,
-          name: 'Participant',
-          media: { audioEnabled: true, videoEnabled: true, screenSharing: false },
-        })
-      );
+    if (this.phase !== 'active' || fromPeerId === this.peerId) return;
+    let peer = this.peers.get(fromPeerId);
+    if (!peer || peer.disposed) {
+      if (peer) this.disposePeer(fromPeerId, peer);
+      peer = this.createRemotePeerState({
+        peerId: fromPeerId,
+        name: 'Participant',
+        media: { audioEnabled: true, videoEnabled: true, screenSharing: false },
+      });
+      this.peers.set(fromPeerId, peer);
       this.updateActiveRoomUi();
     }
-    const peer = this.peers.get(fromPeerId)!;
+    const targetPeer = peer;
     const pc = await this.ensurePeerConnection(fromPeerId, false);
-    if (!pc) return;
+    if (!pc || !this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+      this.diagnostics.staleCallbacksIgnored += 1;
+      return;
+    }
 
     if (kind === 'offer') {
       try {
-        const isGlaring = pc.signalingState === 'have-local-offer' || peer.negotiating;
+        const isGlaring = pc.signalingState === 'have-local-offer' || targetPeer.negotiating;
         const polite = !this.shouldInitiateOffer(fromPeerId);
         if (isGlaring && !polite) {
           return; // Impolite peer ignores colliding incoming offer
         }
         if (isGlaring && polite) {
+          // Invalidate any pending local offer sequence so an in-flight failed send cannot roll back remote offer
+          targetPeer.activeOfferSeq += 1;
+          targetPeer.pendingIceRestartOfferSeq = null;
+          this.clearPeerRestartTimer(targetPeer, true);
           if (pc.signalingState === 'have-local-offer') {
             await pc.setLocalDescription({ type: 'rollback' });
+            this.diagnostics.offerRollbacks += 1;
           }
-          peer.pendingNegotiation = true;
-          peer.pendingForceNegotiate = true;
+          if (!this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+            this.diagnostics.staleCallbacksIgnored += 1;
+            return;
+          }
+          targetPeer.pendingNegotiation = true;
+          targetPeer.pendingForceNegotiate = true;
         }
         await pc.setRemoteDescription(new RTCSessionDescription(payload as RTCSessionDescriptionInit));
-        await this.flushPendingIce(peer);
+        if (!this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+          this.diagnostics.staleCallbacksIgnored += 1;
+          return;
+        }
+        await this.flushPendingIce(targetPeer, pc);
+        if (!this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+          this.diagnostics.staleCallbacksIgnored += 1;
+          return;
+        }
         const answer = await pc.createAnswer();
+        if (!this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+          this.diagnostics.staleCallbacksIgnored += 1;
+          return;
+        }
         await pc.setLocalDescription(answer);
-        const delivered = await this.sendSignal(fromPeerId, 'answer', {
-          type: answer.type,
-          sdp: answer.sdp,
-        });
+        if (!this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+          this.diagnostics.staleCallbacksIgnored += 1;
+          return;
+        }
+        const delivered = await this.sendSignal(
+          fromPeerId,
+          'answer',
+          {
+            type: answer.type,
+            sdp: answer.sdp,
+          },
+          () => this.isCurrentPeerPc(fromPeerId, targetPeer, pc)
+        );
+        if (!this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+          this.diagnostics.staleCallbacksIgnored += 1;
+          return;
+        }
         if (!delivered) {
-          peer.needsOfferRecovery = true;
-        } else if (peer.pendingNegotiation && pc.signalingState === 'stable') {
-          void this.requestNegotiation(fromPeerId, {
-            iceRestart: peer.pendingIceRestart,
-            forceEvenIfPolite: peer.pendingForceNegotiate,
+          this.diagnostics.answerFailed += 1;
+          targetPeer.needsOfferRecovery = true;
+          this.scheduleIceRestartRetry(fromPeerId, targetPeer, pc, {
+            iceRestart: true,
+            forceEvenIfPolite: true,
           });
+        } else {
+          this.diagnostics.answerSent += 1;
+          if (targetPeer.pendingNegotiation && pc.signalingState === 'stable') {
+            void this.requestNegotiation(fromPeerId, {
+              iceRestart: targetPeer.pendingIceRestart,
+              forceEvenIfPolite: targetPeer.pendingForceNegotiate,
+            });
+          }
         }
       } catch {
         // Ignore stale offer race
@@ -1259,11 +1618,23 @@ export class MeetingRoomManager {
       try {
         if (pc.signalingState === 'have-local-offer') {
           await pc.setRemoteDescription(new RTCSessionDescription(payload as RTCSessionDescriptionInit));
-          await this.flushPendingIce(peer);
-          if (peer.pendingNegotiation && (pc.signalingState as RTCSignalingState) === 'stable') {
+          if (!this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+            this.diagnostics.staleCallbacksIgnored += 1;
+            return;
+          }
+          // Invalidate pending offer sequence so a late failed-send resolution cannot roll back a completed negotiation
+          targetPeer.activeOfferSeq += 1;
+          targetPeer.pendingIceRestartOfferSeq = null;
+          targetPeer.needsOfferRecovery = false;
+          await this.flushPendingIce(targetPeer, pc);
+          if (!this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+            this.diagnostics.staleCallbacksIgnored += 1;
+            return;
+          }
+          if (targetPeer.pendingNegotiation && (pc.signalingState as RTCSignalingState) === 'stable') {
             void this.requestNegotiation(fromPeerId, {
-              iceRestart: peer.pendingIceRestart,
-              forceEvenIfPolite: peer.pendingForceNegotiate,
+              iceRestart: targetPeer.pendingIceRestart,
+              forceEvenIfPolite: targetPeer.pendingForceNegotiate,
             });
           }
         }
@@ -1278,23 +1649,37 @@ export class MeetingRoomManager {
       if (pc.remoteDescription) {
         try {
           await pc.addIceCandidate(new RTCIceCandidate(candidate));
+          if (this.isCurrentPeerPc(fromPeerId, targetPeer, pc)) {
+            this.diagnostics.remoteIceAdded += 1;
+          }
         } catch {
-          // Ignore incompatible candidate
+          this.diagnostics.remoteIceFailed += 1;
         }
+      } else if (targetPeer.pendingIce.length < this.maxPendingIceCandidates) {
+        targetPeer.pendingIce.push(candidate);
+        this.diagnostics.remoteIceQueued += 1;
       } else {
-        peer.pendingIce.push(candidate);
+        this.diagnostics.remoteIceDroppedStale += 1;
       }
     }
   }
 
-  private async flushPendingIce(peer: RemotePeerState): Promise<void> {
-    if (!peer.pc || !peer.pc.remoteDescription) return;
+  private async flushPendingIce(peer: RemotePeerState, expectedPc: RTCPeerConnection): Promise<void> {
+    if (!this.isCurrentPeerPc(peer.peerId, peer, expectedPc) || !expectedPc.remoteDescription) {
+      return;
+    }
     while (peer.pendingIce.length > 0) {
+      if (!this.isCurrentPeerPc(peer.peerId, peer, expectedPc)) {
+        this.diagnostics.remoteIceDroppedStale += peer.pendingIce.length;
+        peer.pendingIce.length = 0;
+        return;
+      }
       const c = peer.pendingIce.shift()!;
       try {
-        await peer.pc.addIceCandidate(new RTCIceCandidate(c));
+        await expectedPc.addIceCandidate(new RTCIceCandidate(c));
+        this.diagnostics.remoteIceAdded += 1;
       } catch {
-        // Ignore
+        this.diagnostics.remoteIceFailed += 1;
       }
     }
   }
@@ -2137,9 +2522,8 @@ export class MeetingRoomManager {
     this.eventSource?.close();
     this.eventSource = null;
 
-    for (const peer of this.peers.values()) {
-      this.clearPeerDisconnectTimer(peer);
-      peer.pc?.close();
+    for (const [peerId, peer] of Array.from(this.peers.entries())) {
+      this.disposePeer(peerId, peer);
     }
     this.peers.clear();
     this.stopLocalMedia();

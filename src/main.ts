@@ -68,6 +68,7 @@ import {
   isValidInstantMeetingUrl,
 } from './meetingLinkUtils';
 import { MeetingRoomManager } from './meetingRoom';
+import { initLandingInteractive } from './landingInteractive';
 import {
   getBackgroundPushActive,
   getPwaInstallState,
@@ -8980,6 +8981,7 @@ function renderWallet(which: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw
     </div>
     <section aria-labelledby="wallet-payment-options-title" style="margin-top:18px">
       <div class="section-head"><h2 id="wallet-payment-options-title">Payment options</h2></div>
+      <button class="btn" id="wallet-mobile-money" type="button" disabled aria-disabled="true" title="Not connected" style="margin-bottom:12px">Mobile Money</button>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px">
         <article class="ws-card" style="padding:16px">
           <h3 style="margin:0 0 8px">Collections</h3>
@@ -10913,6 +10915,22 @@ document.getElementById('landing-install-btn')?.addEventListener('click', () => 
 });
 document.getElementById('landing-instant-meet-btn')?.addEventListener('click', () => {
   openInstantMeetingModal();
+});
+initLandingInteractive({
+  onOpenMeetingModal: () => openInstantMeetingModal(),
+  onOpenRoom: (roomId, title) => {
+    void meetingRoomManager.open(roomId, { title });
+  },
+  onOpenPreview: () => {
+    skippedLoginOnce = true;
+    loginScreenEl.classList.add('hidden');
+    syncActiveTabChrome(activeTab);
+  },
+  onSignIn: () => {
+    void handleGoogleLogin();
+  },
+  copyText: (text) => copyTextUniversal(text),
+  onToast: (message) => toast(message),
 });
 document.getElementById('aside-instant-meet-btn')?.addEventListener('click', () => {
   openInstantMeetingModal();

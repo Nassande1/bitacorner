@@ -948,5 +948,426 @@ test('mobile browsers without getDisplayMedia open the in-app Share Sheet fallba
   }
 });
 
+test('applySnapshot defaults to authoritative reconciliation, clears queued ICE/timers, and blocks stale callbacks', async () => {
+  const env = installMockBrowser();
+  const { manager, internals } = makeManager(env.toasts);
+  const extras = manager as unknown as {
+    applySnapshot: (snap: Record<string, unknown>, opts?: { reconcileRemovals?: boolean }) => {
+      addedPeerIds: string[];
+      removedPeerIds: string[];
+    };
+    peers: Map<
+      string,
+      {
+        pc: MockRTCPeerConnection | null;
+        pendingIce: unknown[];
+        disposed: boolean;
+        stream: unknown;
+        disconnectTimer: ReturnType<typeof setTimeout> | null;
+        iceRestartRetryTimer: ReturnType<typeof setTimeout> | null;
+      }
+    >;
+  };
 
+  try {
+    env.setFetchHandler(async (url) => {
+      if (url.endsWith('/info')) return new Response(JSON.stringify({ participantCount: 1 }), { status: 200 });
+      if (url.endsWith('/join')) {
+        return new Response(
+          JSON.stringify({
+            peerId: 'p_aaaa1111',
+            peerToken: 'tok_snap',
+            snapshot: {
+              roomId: 'room-auth-snap',
+              title: 'AuthSnap',
+              participantCount: 2,
+              maxParticipants: 8,
+              participants: [
+                { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+                { peerId: 'p_bbbb2222', name: 'Bob', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 2 },
+              ],
+              messages: [],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, delivered: true }), { status: 200 });
+    });
 
+    await manager.open('room-auth-snap', { autoJoin: true });
+    const es = MockEventSource.instances[0];
+    es.dispatch('init', {
+      roomId: 'room-auth-snap',
+      title: 'AuthSnap',
+      participantCount: 2,
+      maxParticipants: 8,
+      participants: [
+        { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+        { peerId: 'p_bbbb2222', name: 'Bob', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 2 },
+      ],
+      messages: [],
+    });
+    await flushMicrotasks();
+
+    const bob = extras.peers.get('p_bbbb2222')!;
+    const bobPc = bob.pc!;
+    assert.ok(bobPc);
+
+    // Queue pending ICE before Bob leaves offline
+    es.dispatch('signal', {
+      fromPeerId: 'p_bbbb2222',
+      kind: 'ice',
+      payload: { candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 9999 typ host' },
+    });
+    await flushMicrotasks();
+    assert.equal(bob.pendingIce.length, 1);
+
+    // Call applySnapshot WITHOUT options -> must reconcile removals authoritatively
+    const diff = extras.applySnapshot({
+      roomId: 'room-auth-snap',
+      title: 'AuthSnap',
+      participantCount: 2,
+      maxParticipants: 8,
+      participants: [
+        { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+        { peerId: 'p_cccc3333', name: 'Carol', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 3 },
+      ],
+      messages: [],
+    });
+
+    assert.deepEqual(diff.removedPeerIds, ['p_bbbb2222']);
+    assert.deepEqual(diff.addedPeerIds, ['p_cccc3333']);
+    assert.equal(bob.disposed, true);
+    assert.equal(bob.pc, null);
+    assert.equal(bob.pendingIce.length, 0);
+    assert.equal(bob.stream, null);
+    assert.equal(bobPc.closed, true);
+    assert.equal(internals.peers.has('p_bbbb2222'), false);
+    assert.equal(internals.peers.has('p_cccc3333'), true);
+
+    // Stale callbacks from removed Bob PC must NOT send signals or resurrect Bob
+    const sigCountBefore = env.fetchCalls.filter((c) => c.url.endsWith('/signal')).length;
+    bobPc.emit('icecandidate', { candidate: { toJSON: () => ({ candidate: 'stale' }) } });
+    bobPc.emit('track', { streams: [], track: new MockTrack('audio') });
+    bobPc.connectionState = 'failed';
+    bobPc.emit('connectionstatechange');
+    await flushMicrotasks();
+
+    assert.equal(env.fetchCalls.filter((c) => c.url.endsWith('/signal')).length, sigCountBefore);
+    assert.equal(internals.peers.has('p_bbbb2222'), false);
+    const diag = manager.getConnectionDiagnostics();
+    assert.equal(diag.peersRemovedBySnapshot, 1);
+    assert.ok(diag.staleCallbacksIgnored >= 3);
+    assert.equal(diag.remoteIceQueued, 1);
+  } finally {
+    await manager.leave();
+    env.restore();
+  }
+});
+
+test('failed ICE restart rolls back cleanly, coalesces bounded retries, and cancels on peer leave', async () => {
+  const env = installMockBrowser();
+  const { manager, internals } = makeManager(env.toasts);
+  const cfg = manager as unknown as {
+    iceRestartRetryBaseMs: number;
+    iceRestartRetryMaxMs: number;
+    maxIceRestartRetries: number;
+    peers: Map<string, { pc: MockRTCPeerConnection | null; iceRestartRetryTimer: ReturnType<typeof setTimeout> | null }>;
+  };
+  cfg.iceRestartRetryBaseMs = 20;
+  cfg.iceRestartRetryMaxMs = 40;
+  cfg.maxIceRestartRetries = 2;
+
+  try {
+    let deliverOffers = true;
+    env.setFetchHandler(async (url, init) => {
+      if (url.endsWith('/info')) return new Response(JSON.stringify({ participantCount: 1 }), { status: 200 });
+      if (url.endsWith('/join')) {
+        return new Response(
+          JSON.stringify({
+            peerId: 'p_aaaa1111',
+            peerToken: 'tok_retry',
+            snapshot: {
+              roomId: 'room-retry-test',
+              title: 'Retry',
+              participantCount: 2,
+              maxParticipants: 8,
+              participants: [
+                { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+                { peerId: 'p_zzzz9999', name: 'Bob', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 2 },
+              ],
+              messages: [],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/signal')) {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { kind?: string }) : {};
+        if (body.kind === 'offer' && !deliverOffers) {
+          return new Response(JSON.stringify({ ok: true, delivered: false }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, delivered: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    await manager.open('room-retry-test', { autoJoin: true });
+    const es = MockEventSource.instances[0];
+    es.dispatch('init', {
+      roomId: 'room-retry-test',
+      title: 'Retry',
+      participantCount: 2,
+      maxParticipants: 8,
+      participants: [
+        { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+        { peerId: 'p_zzzz9999', name: 'Bob', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 2 },
+      ],
+      messages: [],
+    });
+    await flushMicrotasks();
+
+    const pc = internals.peers.get('p_zzzz9999')?.pc!;
+    assert.ok(pc);
+    es.dispatch('signal', {
+      fromPeerId: 'p_zzzz9999',
+      kind: 'answer',
+      payload: { type: 'answer', sdp: 'ans-1' },
+    });
+    await flushMicrotasks();
+    assert.equal(pc.signalingState, 'stable');
+
+    // Now fail all subsequent ICE restart offers
+    deliverOffers = false;
+    pc.connectionState = 'failed';
+    pc.emit('connectionstatechange');
+    // Fire a second immediate failed event to confirm retry scheduling coalesces
+    pc.emit('connectionstatechange');
+    await new Promise((r) => setTimeout(r, 150));
+    await flushMicrotasks();
+
+    assert.equal(pc.signalingState, 'stable');
+    assert.equal(pc.setLocalCalls.some((c) => c.type === 'rollback'), true);
+    const diag = manager.getConnectionDiagnostics();
+    assert.equal(diag.offerFailed, 3); // initial restart + 2 bounded retries
+    assert.equal(diag.offerRollbacks, 3);
+    assert.equal(diag.iceRestartScheduled, 2);
+    assert.equal(diag.iceRestartAttempted, 2);
+    assert.equal(diag.iceRestartExhausted, 1);
+
+    // Ensure retry timer is cancelled cleanly when leaving
+    await manager.leave();
+    assert.equal(internals.peers.size, 0);
+  } finally {
+    await manager.leave();
+    env.restore();
+  }
+});
+
+test('late failed-send does not roll back an answer accepted during flight (answer/glare race)', async () => {
+  const env = installMockBrowser();
+  const { manager, internals } = makeManager(env.toasts);
+  try {
+    let releaseOfferFetch: ((res: Response) => void) | null = null;
+    let offerFetchCount = 0;
+
+    env.setFetchHandler(async (url, init) => {
+      if (url.endsWith('/info')) return new Response(JSON.stringify({ participantCount: 1 }), { status: 200 });
+      if (url.endsWith('/join')) {
+        return new Response(
+          JSON.stringify({
+            peerId: 'p_aaaa1111',
+            peerToken: 'tok_race',
+            snapshot: {
+              roomId: 'room-race-test',
+              title: 'Race',
+              participantCount: 2,
+              maxParticipants: 8,
+              participants: [
+                { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+                { peerId: 'p_zzzz9999', name: 'Bob', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 2 },
+              ],
+              messages: [],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/signal')) {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { kind?: string }) : {};
+        if (body.kind === 'offer') {
+          offerFetchCount += 1;
+          if (offerFetchCount === 1) {
+            return await new Promise<Response>((resolve) => {
+              releaseOfferFetch = resolve;
+            });
+          }
+          return new Response(JSON.stringify({ ok: true, delivered: false }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, delivered: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    await manager.open('room-race-test', { autoJoin: true });
+    const es = MockEventSource.instances[0];
+    es.dispatch('init', {
+      roomId: 'room-race-test',
+      title: 'Race',
+      participantCount: 2,
+      maxParticipants: 8,
+      participants: [
+        { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+        { peerId: 'p_zzzz9999', name: 'Bob', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 2 },
+      ],
+      messages: [],
+    });
+    await flushMicrotasks();
+
+    const pc = internals.peers.get('p_zzzz9999')?.pc!;
+    assert.ok(pc);
+    assert.equal(pc.signalingState, 'have-local-offer');
+    assert.ok(releaseOfferFetch);
+
+    // Bob's answer arrives while Alice's offer HTTP POST is still in flight
+    es.dispatch('signal', {
+      fromPeerId: 'p_zzzz9999',
+      kind: 'answer',
+      payload: { type: 'answer', sdp: 'bob-fast-answer' },
+    });
+    await flushMicrotasks();
+    assert.equal(pc.signalingState, 'stable');
+
+    // Now the stale offer POST resolves as undelivered -> must NOT rollback or retry!
+    (releaseOfferFetch as (res: Response) => void)(
+      new Response(JSON.stringify({ ok: true, delivered: false }), { status: 200 })
+    );
+    await flushMicrotasks();
+
+    assert.equal(pc.signalingState, 'stable');
+    assert.equal(pc.setLocalCalls.some((c) => c.type === 'rollback'), false);
+    const diag = manager.getConnectionDiagnostics();
+    assert.equal(diag.offerRollbacks, 0);
+    assert.ok(diag.offerDroppedStale >= 1);
+  } finally {
+    await manager.leave();
+    env.restore();
+  }
+});
+
+test('peer replacement and failed local ICE candidate deliveries trigger safe bounded restart without leaking secrets', async () => {
+  const env = installMockBrowser();
+  const { manager, internals } = makeManager(env.toasts);
+  const cfg = manager as unknown as {
+    iceRestartRetryBaseMs: number;
+    iceRestartRetryMaxMs: number;
+    maxIceRestartRetries: number;
+    applySnapshot: (snap: Record<string, unknown>, opts?: { reconcileRemovals?: boolean }) => unknown;
+  };
+  cfg.iceRestartRetryBaseMs = 15;
+  cfg.iceRestartRetryMaxMs = 30;
+  cfg.maxIceRestartRetries = 1;
+
+  try {
+    env.setFetchHandler(async (url, init) => {
+      if (url.endsWith('/info')) return new Response(JSON.stringify({ participantCount: 1 }), { status: 200 });
+      if (url.endsWith('/join')) {
+        return new Response(
+          JSON.stringify({
+            peerId: 'p_aaaa1111',
+            peerToken: 'tok_secret_never_in_diag',
+            snapshot: {
+              roomId: 'room-ice-fail',
+              title: 'IceFail',
+              participantCount: 2,
+              maxParticipants: 8,
+              participants: [
+                { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+                { peerId: 'p_zzzz9999', name: 'Bob', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 2 },
+              ],
+              messages: [],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/signal')) {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { kind?: string }) : {};
+        if (body.kind === 'ice') {
+          return new Response(JSON.stringify({ ok: true, delivered: false }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, delivered: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    await manager.open('room-ice-fail', { autoJoin: true });
+    const es = MockEventSource.instances[0];
+    es.dispatch('init', {
+      roomId: 'room-ice-fail',
+      title: 'IceFail',
+      participantCount: 2,
+      maxParticipants: 8,
+      participants: [
+        { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+        { peerId: 'p_zzzz9999', name: 'Bob', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 2 },
+      ],
+      messages: [],
+    });
+    await flushMicrotasks();
+
+    const firstBobPc = internals.peers.get('p_zzzz9999')?.pc!;
+    assert.ok(firstBobPc);
+    es.dispatch('signal', {
+      fromPeerId: 'p_zzzz9999',
+      kind: 'answer',
+      payload: { type: 'answer', sdp: 'secret-sdp-never-in-diag' },
+    });
+    await flushMicrotasks();
+
+    // Emit two failing local ICE candidates -> schedules bounded ICE restart
+    firstBobPc.emit('icecandidate', { candidate: { toJSON: () => ({ candidate: 'cand-1' }) } });
+    firstBobPc.emit('icecandidate', { candidate: { toJSON: () => ({ candidate: 'cand-2' }) } });
+    await new Promise((r) => setTimeout(r, 80));
+    await flushMicrotasks();
+
+    const diagBeforeReplace = manager.getConnectionDiagnostics();
+    assert.equal(diagBeforeReplace.localIceFailed, 2);
+    assert.equal(diagBeforeReplace.iceRestartScheduled, 1);
+    assert.equal(diagBeforeReplace.iceRestartAttempted, 1);
+    assert.equal(diagBeforeReplace.iceRestartSucceeded, 1);
+
+    // Ensure diagnostics contain strictly non-sensitive counts/outcomes
+    const serialized = JSON.stringify(diagBeforeReplace);
+    assert.equal(serialized.includes('tok_secret_never_in_diag'), false);
+    assert.equal(serialized.includes('secret-sdp-never-in-diag'), false);
+    assert.equal(serialized.includes('cand-1'), false);
+    assert.equal(serialized.includes('p_zzzz9999'), false);
+
+    // Replace Bob via remove + rejoin snapshot; old PC must close cleanly
+    cfg.applySnapshot({
+      roomId: 'room-ice-fail',
+      title: 'IceFail',
+      participantCount: 1,
+      maxParticipants: 8,
+      participants: [
+        { peerId: 'p_aaaa1111', name: 'Alice', media: { audioEnabled: true, videoEnabled: true, screenSharing: false }, joinedAtMs: 1 },
+      ],
+      messages: [],
+    });
+    es.dispatch('peer:joined', {
+      peer: { peerId: 'p_zzzz9999', name: 'Bob Rejoined', media: { audioEnabled: true, videoEnabled: true, screenSharing: false } },
+    });
+    await flushMicrotasks();
+
+    const secondBobPc = internals.peers.get('p_zzzz9999')?.pc!;
+    assert.ok(secondBobPc);
+    assert.notEqual(secondBobPc, firstBobPc);
+    assert.equal(firstBobPc.closed, true);
+    assert.equal(secondBobPc.closed, false);
+  } finally {
+    await manager.leave();
+    env.restore();
+  }
+});

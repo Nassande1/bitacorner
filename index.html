@@ -97,6 +97,7 @@
           <button type="button" class="btn primary" id="landing-nav-signin">Sign in</button>
         </div>
       </div>
+      <div class="landing-scroll-progress" id="landing-scroll-progress" aria-hidden="true"></div>
     </header>
 
     <div class="landing-main">
@@ -189,6 +190,108 @@
               <img src="/src/assets/images/bento_native_meetings_1797960305884.jpg" alt="Laptop video call and tablet whiteboard on a bright oak studio table" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.display='none'">
             </div>
           </article>
+        </div>
+      </section>
+
+      <section class="landing-section" id="landing-try" aria-labelledby="landing-try-title">
+        <div class="landing-section-head">
+          <h2 id="landing-try-title">Try how Bitacorner feels</h2>
+          <p>Sketch on the whiteboard, generate a real private meeting link, browse feature chapters, or preview the composer right here.</p>
+        </div>
+        <div class="landing-stage" id="landing-stage">
+          <div class="stage-tablist" role="tablist" aria-label="Interactive feature previews">
+            <button type="button" class="stage-tab is-active" role="tab" aria-selected="true" data-stage-tab="whiteboard">Whiteboard</button>
+            <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="link">Meeting Link</button>
+            <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="story">Video Story</button>
+            <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="chat">Direct Chat</button>
+          </div>
+
+          <div class="stage-panel is-active" role="tabpanel" data-stage-panel="whiteboard">
+            <div class="stage-board-wrap">
+              <canvas id="stage-whiteboard-canvas" class="stage-whiteboard-canvas" aria-label="Interactive drawing whiteboard"></canvas>
+              <div class="stage-board-hint" id="stage-board-hint">Draw with your finger, mouse, or stylus</div>
+            </div>
+            <div class="stage-toolbar">
+              <div class="stage-swatches" role="group" aria-label="Ink colors">
+                <button type="button" class="stage-swatch is-selected" data-ink-color="#10b981" data-ink-size="4" aria-label="Emerald ink" aria-pressed="true" style="--swatch:#10b981"></button>
+                <button type="button" class="stage-swatch" data-ink-color="#0f172a" data-ink-size="4" aria-label="Dark ink" aria-pressed="false" style="--swatch:#0f172a"></button>
+                <button type="button" class="stage-swatch" data-ink-color="#2563eb" data-ink-size="4" aria-label="Blue ink" aria-pressed="false" style="--swatch:#2563eb"></button>
+                <button type="button" class="stage-swatch" data-ink-color="#d97706" data-ink-size="5" aria-label="Amber marker" aria-pressed="false" style="--swatch:#d97706"></button>
+              </div>
+              <div class="stage-toolbar-actions">
+                <button type="button" class="btn" id="stage-board-undo">Undo</button>
+                <button type="button" class="btn" id="stage-board-clear">Clear</button>
+                <button type="button" class="btn primary" id="stage-board-launch">Start Real Room</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="stage-panel" role="tabpanel" data-stage-panel="link" hidden>
+            <div class="stage-link-grid">
+              <div>
+                <label class="stage-label" for="stage-link-title">Meeting title</label>
+                <input id="stage-link-title" class="stage-input" type="text" maxlength="60" value="Design Meetup" placeholder="Enter a room title">
+                <p class="stage-note">Generates a native Bitacorner video room link with guest access and in-app chat — no external meeting apps required.</p>
+                <div class="stage-toolbar-actions">
+                  <button type="button" class="btn" id="stage-link-regen">New Code</button>
+                  <button type="button" class="btn" id="stage-link-copy">Copy Link</button>
+                  <button type="button" class="btn primary" id="stage-link-open">Open Room Now</button>
+                </div>
+              </div>
+              <div class="stage-link-preview">
+                <div class="bento-num">Live room address</div>
+                <code id="stage-link-output" class="stage-link-code"></code>
+                <span class="stage-note">Share this link with friends to join directly inside Bitacorner.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="stage-panel" role="tabpanel" data-stage-panel="story" hidden>
+            <div class="stage-story-frame">
+              <img id="stage-story-img" src="/src/assets/images/bento_live_meetup_1797530508461.jpg" alt="Creators discussing work together at a wooden table" referrerpolicy="no-referrer">
+              <div class="stage-story-scrim">
+                <div class="stage-story-meta" id="stage-story-counter">01 / 03</div>
+                <h3 id="stage-story-title">Discover specialists ready to talk</h3>
+                <p id="stage-story-caption">Filter by primary category, inspect availability, and move straight into a real conversation without leaving Bitacorner.</p>
+              </div>
+            </div>
+            <div class="stage-toolbar">
+              <div class="stage-story-nav" role="group" aria-label="Story chapters">
+                <button type="button" class="stage-chapter is-active" data-story-index="0" aria-pressed="true">Discovery</button>
+                <button type="button" class="stage-chapter" data-story-index="1" aria-pressed="false">Video Timeline</button>
+                <button type="button" class="stage-chapter" data-story-index="2" aria-pressed="false">Video Rooms</button>
+              </div>
+              <div class="stage-toolbar-actions">
+                <button type="button" class="btn" id="stage-story-prev" aria-label="Previous chapter">Previous</button>
+                <button type="button" class="btn" id="stage-story-next" aria-label="Next chapter">Next</button>
+                <button type="button" class="btn primary" id="stage-story-explore">Explore Preview</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="stage-panel" role="tabpanel" data-stage-panel="chat" hidden>
+            <div class="stage-chat-box">
+              <div class="stage-chat-list" id="stage-chat-list" aria-live="polite">
+                <div class="stage-chat-empty">Type a message or pick a starter below to preview the composer.</div>
+              </div>
+              <div class="stage-chat-starters">
+                <button type="button" class="stage-starter" data-chat-prompt="Are you free for a quick Bitacorner video room?">Quick room invite</button>
+                <button type="button" class="stage-starter" data-chat-prompt="Let us share the meetup location on the map.">Meetup plan</button>
+                <button type="button" class="stage-starter" data-chat-prompt="Uploading the full walkthrough video shortly.">Video update</button>
+              </div>
+              <form class="stage-chat-form" id="stage-chat-form">
+                <input id="stage-chat-input" class="stage-input" type="text" maxlength="280" placeholder="Write a preview message…" autocomplete="off">
+                <button type="submit" class="btn primary">Send</button>
+              </form>
+              <div class="stage-toolbar">
+                <span class="stage-note">Local preview — messages stay on this device until you sign in.</span>
+                <div class="stage-toolbar-actions">
+                  <button type="button" class="btn" id="stage-chat-clear">Clear</button>
+                  <button type="button" class="btn primary" id="stage-chat-signin">Sign in to Chat Live</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
