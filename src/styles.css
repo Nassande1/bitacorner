@@ -1790,6 +1790,7 @@ textarea {
   font-size: clamp(1.45rem, 2.5vw, 2.05rem);
   letter-spacing: -0.02em;
   color: var(--ink);
+  text-wrap: balance;
 }
 
 .landing-section-head p {
@@ -1849,6 +1850,7 @@ textarea {
   margin: 4px 0 8px;
   font-size: 18px;
   color: var(--ink);
+  text-wrap: balance;
 }
 
 .bento-card p {
@@ -1866,11 +1868,29 @@ textarea {
   background: #e3eee8;
 }
 
+.bento-media-compact {
+  aspect-ratio: 16 / 10;
+}
+
 .bento-media img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bento-card:hover .bento-media img {
+  transform: scale(1.02);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bento-media img {
+    transition: none;
+  }
+  .bento-card:hover .bento-media img {
+    transform: none;
+  }
 }
 
 .landing-steps-grid {

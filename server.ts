@@ -103,6 +103,7 @@ import {
   sendWebPushToUser,
 } from './server/pushStore.ts';
 import { createZipBuffer } from './server/zipBuilder.ts';
+import { createTurnCredentialsRouter } from './server/turnProxy.ts';
 
 function loadFirebaseConfigJson(): { projectId?: string; oAuthClientId?: string } | null {
   const candidates = [
@@ -139,20 +140,25 @@ interface AuthenticatedRequest extends Request {
   firebaseDisplayName?: string;
 }
 
-async function requireFirebaseUser(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
+async function verifyFirebaseBearerUser(
+  req: Request
+): Promise<
+  | {
+      ok: true;
+      uid: string;
+      email?: string;
+      emailVerified: boolean;
+      displayName?: string;
+    }
+  | { ok: false; status: number; error: string }
+> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Sign in with Google first to continue.' });
-    return;
+    return { ok: false, status: 401, error: 'Sign in with Google first to continue.' };
   }
   const idToken = authHeader.slice('Bearer '.length).trim();
   if (!idToken) {
-    res.status(401).json({ error: 'Missing Firebase auth token.' });
-    return;
+    return { ok: false, status: 401, error: 'Missing Firebase auth token.' };
   }
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
@@ -160,17 +166,35 @@ async function requireFirebaseUser(
       decoded.email_verified === true ||
       decoded.firebase?.sign_in_provider === 'google.com';
     if (!isVerifiedOrGoogle) {
-      res.status(403).json({ error: 'Please sign in with a verified Google account first.' });
-      return;
+      return { ok: false, status: 403, error: 'Please sign in with a verified Google account first.' };
     }
-    req.firebaseUid = decoded.uid;
-    req.firebaseEmail = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : undefined;
-    req.firebaseEmailVerified = decoded.email_verified === true;
-    req.firebaseDisplayName = typeof decoded.name === 'string' ? decoded.name : undefined;
-    next();
+    return {
+      ok: true,
+      uid: decoded.uid,
+      email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : undefined,
+      emailVerified: decoded.email_verified === true,
+      displayName: typeof decoded.name === 'string' ? decoded.name : undefined,
+    };
   } catch {
-    res.status(401).json({ error: 'Invalid or expired session token.' });
+    return { ok: false, status: 401, error: 'Invalid or expired session token.' };
   }
+}
+
+async function requireFirebaseUser(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const verified = await verifyFirebaseBearerUser(req);
+  if (!verified.ok) {
+    res.status(verified.status).json({ error: verified.error });
+    return;
+  }
+  req.firebaseUid = verified.uid;
+  req.firebaseEmail = verified.email;
+  req.firebaseEmailVerified = verified.emailVerified;
+  req.firebaseDisplayName = verified.displayName;
+  next();
 }
 
 function requireAdminUser(
@@ -1316,6 +1340,19 @@ async function runR2AutoSync(): Promise<{
 
 const meetingRoomStore = new MeetingRoomStore();
 const meetingSseStreams = new Map<string, Map<string, Response>>();
+
+app.post(
+  '/api/turn/credentials',
+  createTurnCredentialsRouter({
+    meetingRoomStore,
+    verifyFirebaseBearer: async (req) => {
+      const verified = await verifyFirebaseBearerUser(req);
+      return verified.ok ? { uid: verified.uid } : null;
+    },
+    isAllowedOrigin: hasAllowedBearerMutationOrigin,
+  })
+);
+
 
 function sendMeetingSseEvent(res: Response, event: string, data: unknown): void {
   try {

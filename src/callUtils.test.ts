@@ -4,11 +4,14 @@ import {
   buildCallPushUrl,
   canTransitionCallStatus,
   extractTimestampMs,
+  fetchTurnIceServers,
   formatCallDuration,
   getCallStatusLabel,
+  getRtcIceServers,
   isCallStale,
   isValidCallSdp,
   isValidIceCandidateJson,
+  validateClientIceServers,
 } from './callUtils';
 
 test('formatCallDuration formats seconds, minutes, and hours cleanly', () => {
@@ -73,3 +76,69 @@ test('buildCallPushUrl and getCallStatusLabel return crisp user-facing values', 
   assert.equal(getCallStatusLabel('declined', true, 'audio'), 'Call declined');
   assert.equal(getCallStatusLabel('missed', true, 'audio'), 'No answer');
 });
+
+test('validateClientIceServers and fetchTurnIceServers enforce strict URL validation and STUN fallback', async () => {
+  const defaultServers = getRtcIceServers();
+  assert.equal(defaultServers.length, 3);
+  assert.equal(defaultServers.every((s) => String(s.urls).startsWith('stun:')), true);
+
+  assert.equal(validateClientIceServers([{ urls: 'https://not-ice.example' }]), null);
+  assert.equal(validateClientIceServers([]), null);
+  assert.deepEqual(
+    validateClientIceServers([{ urls: 'turn:relay.example.com:3478', username: 'u', credential: 'c' }]),
+    [{ urls: 'turn:relay.example.com:3478', username: 'u', credential: 'c' }]
+  );
+
+  // Missing call authToken falls back immediately without calling fetch
+  let calls = 0;
+  const noTokenRes = await fetchTurnIceServers({
+    endpointUrl: 'http://localhost/api/turn/credentials',
+    flow: 'call',
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(noTokenRes, defaultServers);
+
+  // Valid meeting TURN response passes through cleanly
+  const okTurn = await fetchTurnIceServers({
+    endpointUrl: 'http://localhost/api/turn/credentials',
+    flow: 'meeting',
+    roomId: 'room-123456',
+    peerId: 'p_12345678',
+    peerToken: 'tok-abc',
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          iceServers: [{ urls: 'turns:turn.example.com:5349', username: 'u1', credential: 'c1' }],
+        }),
+        { status: 200 }
+      ),
+  });
+  assert.deepEqual(okTurn, [{ urls: 'turns:turn.example.com:5349', username: 'u1', credential: 'c1' }]);
+
+  // Error or invalid response falls back to STUN
+  const errTurn = await fetchTurnIceServers({
+    endpointUrl: 'http://localhost/api/turn/credentials',
+    flow: 'call',
+    authToken: 'tok',
+    fetchImpl: async () => new Response('nope', { status: 502 }),
+  });
+  assert.deepEqual(errTurn, defaultServers);
+
+  const timeoutTurn = await fetchTurnIceServers({
+    endpointUrl: 'http://localhost/api/turn/credentials',
+    flow: 'call',
+    authToken: 'tok',
+    timeoutMs: 20,
+    fetchImpl: async (_url, init) =>
+      new Promise((_res, rej) => {
+        init?.signal?.addEventListener('abort', () => rej(new Error('Aborted')));
+      }),
+  });
+  assert.deepEqual(timeoutTurn, defaultServers);
+});
+
+

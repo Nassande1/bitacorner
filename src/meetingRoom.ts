@@ -1,5 +1,5 @@
 import { apiUrl } from './apiBase';
-import { formatCallDuration, getRtcIceServers } from './callUtils';
+import { fetchTurnIceServers, formatCallDuration } from './callUtils';
 import {
   buildInstantMeetingUrl,
   buildMeetingShareText,
@@ -1042,7 +1042,19 @@ export class MeetingRoomManager {
     if (!peer) return null;
     if (peer.pc) return peer.pc;
 
-    const pc = new RTCPeerConnection({ iceServers: getRtcIceServers() });
+    const iceServers = await fetchTurnIceServers({
+      endpointUrl: apiUrl('/api/turn/credentials'),
+      flow: 'meeting',
+      roomId: this.roomId,
+      peerId: this.peerId,
+      peerToken: this.peerToken,
+    });
+    if (this.phase !== 'active' || this.peers.get(remotePeerId) !== peer) {
+      return null;
+    }
+    if (peer.pc) return peer.pc;
+
+    const pc = new RTCPeerConnection({ iceServers });
     peer.pc = pc;
 
     const remoteStream = new MediaStream();

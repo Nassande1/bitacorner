@@ -25,6 +25,8 @@ export const CALL_RING_TIMEOUT_MS = 45_000;
 export const CALL_SDP_MAX_BYTES = 120_000;
 export const CALL_CANDIDATE_MAX_BYTES = 4_096;
 
+const CLIENT_ICE_URL_RE = /^(?:turns?|stuns?):[^\s]+$/i;
+
 export function getRtcIceServers(): RTCIceServer[] {
   return [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -32,6 +34,91 @@ export function getRtcIceServers(): RTCIceServer[] {
     { urls: 'stun:stun2.l.google.com:19302' },
   ];
 }
+
+export function validateClientIceServers(raw: unknown): RTCIceServer[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 16) return null;
+  const cleaned: RTCIceServer[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return null;
+    const rec = item as Record<string, unknown>;
+    const rawUrls = rec['urls'];
+    let urls: string | string[];
+    if (typeof rawUrls === 'string' && CLIENT_ICE_URL_RE.test(rawUrls.trim())) {
+      urls = rawUrls.trim();
+    } else if (
+      Array.isArray(rawUrls) &&
+      rawUrls.length > 0 &&
+      rawUrls.length <= 8 &&
+      rawUrls.every((u) => typeof u === 'string' && CLIENT_ICE_URL_RE.test(u.trim()))
+    ) {
+      urls = rawUrls.map((u) => (u as string).trim());
+    } else {
+      return null;
+    }
+    const entry: RTCIceServer = { urls };
+    if (typeof rec['username'] === 'string') entry.username = rec['username'];
+    if (typeof rec['credential'] === 'string') entry.credential = rec['credential'];
+    cleaned.push(entry);
+  }
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+export async function fetchTurnIceServers(options: {
+  endpointUrl: string;
+  flow: 'call' | 'meeting';
+  authToken?: string;
+  roomId?: string;
+  peerId?: string;
+  peerToken?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<RTCIceServer[]> {
+  const fallback = getRtcIceServers();
+  const fetchFn = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
+  if (!fetchFn || !options.endpointUrl) return fallback;
+  if (options.flow === 'call' && !options.authToken) return fallback;
+  if (options.flow === 'meeting' && (!options.roomId || !options.peerId || !options.peerToken)) {
+    return fallback;
+  }
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller
+    ? globalThis.setTimeout(() => controller.abort(), options.timeoutMs ?? 5000)
+    : null;
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (options.authToken) {
+      headers['Authorization'] = `Bearer ${options.authToken}`;
+    }
+    const body =
+      options.flow === 'meeting'
+        ? {
+            flow: 'meeting',
+            roomId: options.roomId,
+            peerId: options.peerId,
+            peerToken: options.peerToken,
+          }
+        : { flow: 'call' };
+
+    const res = await fetchFn(options.endpointUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller?.signal,
+      cache: 'no-store',
+    });
+    if (!res.ok) return fallback;
+    const data = (await res.json()) as { iceServers?: unknown };
+    const validated = validateClientIceServers(data?.iceServers);
+    return validated ?? fallback;
+  } catch {
+    return fallback;
+  } finally {
+    if (timer !== null) globalThis.clearTimeout(timer);
+  }
+}
+
 
 export function formatCallDuration(totalSeconds: number): string {
   const safe = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.floor(totalSeconds) : 0;

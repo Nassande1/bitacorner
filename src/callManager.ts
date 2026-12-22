@@ -1,9 +1,11 @@
 import type { Unsubscribe } from 'firebase/firestore';
+import { apiUrl } from './apiBase';
+import { auth } from './firebase';
 import {
   CALL_RING_TIMEOUT_MS,
   extractTimestampMs,
+  fetchTurnIceServers,
   getCallStatusLabel,
-  getRtcIceServers,
   isCallStale,
   type CallMode,
   type CallRole,
@@ -228,7 +230,12 @@ export class CallManager {
       this.session.videoEnabled = localStream.getVideoTracks().length > 0 && mode === 'video';
       this.attachLocalVideo();
 
-      const pc = this.createPeerConnection(me.uid, 'caller');
+      const pc = await this.createPeerConnection(me.uid, 'caller');
+      if (!this.session) {
+        pc.close();
+        localStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       this.session.pc = pc;
       for (const track of localStream.getTracks()) {
         pc.addTrack(track, localStream);
@@ -334,7 +341,12 @@ export class CallManager {
       sess.videoEnabled = localStream.getVideoTracks().length > 0 && sess.call.mode === 'video';
       this.attachLocalVideo();
 
-      const pc = this.createPeerConnection(me.uid, 'callee');
+      const pc = await this.createPeerConnection(me.uid, 'callee');
+      if (!this.session || this.session.call.id !== sess.call.id) {
+        pc.close();
+        localStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       sess.pc = pc;
       for (const track of localStream.getTracks()) {
         pc.addTrack(track, localStream);
@@ -493,8 +505,19 @@ export class CallManager {
     });
   }
 
-  private createPeerConnection(myUid: string, role: CallRole): RTCPeerConnection {
-    const pc = new RTCPeerConnection({ iceServers: getRtcIceServers() });
+  private async createPeerConnection(myUid: string, role: CallRole): Promise<RTCPeerConnection> {
+    let authToken: string | undefined;
+    try {
+      authToken = await auth.currentUser?.getIdToken();
+    } catch {
+      authToken = undefined;
+    }
+    const iceServers = await fetchTurnIceServers({
+      endpointUrl: apiUrl('/api/turn/credentials'),
+      flow: 'call',
+      authToken,
+    });
+    const pc = new RTCPeerConnection({ iceServers });
     const remoteStream = new MediaStream();
     if (this.session) {
       this.session.remoteStream = remoteStream;
