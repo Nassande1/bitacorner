@@ -19,6 +19,12 @@ import {
   createGoogleSignInStateStore,
   verifyGoogleIdToken,
 } from './server/googleSignInAuth.ts';
+import {
+  MEETING_PEER_ID_RE,
+  MeetingRoomStore,
+  isValidSignalEnvelope,
+  normalizeMeetingRoomId,
+} from './server/meetingRoomStore.ts';
 import { createOAuthStateService } from './server/gdriveOAuthFoundation.mjs';
 import {
   DRIVE_FILE_SCOPE,
@@ -1307,6 +1313,326 @@ async function runR2AutoSync(): Promise<{
     r2SyncState.running = false;
   }
 }
+
+const meetingRoomStore = new MeetingRoomStore();
+const meetingSseStreams = new Map<string, Map<string, Response>>();
+
+function sendMeetingSseEvent(res: Response, event: string, data: unknown): void {
+  try {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  } catch {
+    // Closed connection will be pruned on close event
+  }
+}
+
+function broadcastMeetingEvent(
+  roomId: string,
+  event: string,
+  data: unknown,
+  excludePeerId?: string
+): void {
+  const peers = meetingSseStreams.get(roomId);
+  if (!peers) return;
+  for (const [peerId, res] of peers.entries()) {
+    if (excludePeerId && peerId === excludePeerId) continue;
+    sendMeetingSseEvent(res, event, data);
+  }
+}
+
+function sendMeetingEventToPeer(
+  roomId: string,
+  toPeerId: string,
+  event: string,
+  data: unknown
+): boolean {
+  const target = meetingSseStreams.get(roomId)?.get(toPeerId);
+  if (!target) return false;
+  sendMeetingSseEvent(target, event, data);
+  return true;
+}
+
+const meetingPruneTimer = setInterval(() => {
+  const removed = meetingRoomStore.prune();
+  for (const item of removed) {
+    const stream = meetingSseStreams.get(item.roomId)?.get(item.peerId);
+    if (stream) {
+      meetingSseStreams.get(item.roomId)?.delete(item.peerId);
+      try {
+        stream.end();
+      } catch {
+        // Ignore already-closed stream
+      }
+    }
+    broadcastMeetingEvent(item.roomId, 'peer:left', { peerId: item.peerId });
+  }
+  for (const [roomId, map] of meetingSseStreams.entries()) {
+    if (map.size === 0) meetingSseStreams.delete(roomId);
+  }
+}, 20_000);
+meetingPruneTimer.unref();
+
+app.get('/api/meetings/:roomId/info', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const roomId = normalizeMeetingRoomId(String(req.params.roomId || ''));
+  if (!roomId) {
+    res.status(400).json({ error: 'Invalid meeting room ID' });
+    return;
+  }
+  res.json(meetingRoomStore.getRoomInfo(roomId));
+});
+
+app.post('/api/meetings/:roomId/join', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const roomId = normalizeMeetingRoomId(String(req.params.roomId || ''));
+  if (!roomId) {
+    res.status(400).json({ error: 'Invalid meeting room ID' });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const result = meetingRoomStore.joinParticipant({
+    roomId,
+    peerId: typeof body['peerId'] === 'string' ? body['peerId'] : undefined,
+    peerToken: typeof body['peerToken'] === 'string' ? body['peerToken'] : undefined,
+    name: body['name'],
+    title: body['title'],
+    uid: typeof body['uid'] === 'string' ? body['uid'].slice(0, 128) : undefined,
+    media: body['media'],
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  if (result.isNew) {
+    broadcastMeetingEvent(
+      roomId,
+      'peer:joined',
+      {
+        peer: {
+          peerId: result.participant.peerId,
+          name: result.participant.name,
+          ...(result.participant.uid ? { uid: result.participant.uid } : {}),
+          media: result.participant.media,
+          joinedAtMs: result.participant.joinedAtMs,
+        },
+      },
+      result.peerId
+    );
+  }
+  res.json({
+    peerId: result.peerId,
+    peerToken: result.peerToken,
+    snapshot: result.snapshot,
+  });
+});
+
+app.get('/api/meetings/:roomId/snapshot', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const roomId = normalizeMeetingRoomId(String(req.params.roomId || ''));
+  const peerId = String(req.query['peerId'] || '');
+  const peerToken = String(req.query['token'] || '');
+  if (!roomId || !MEETING_PEER_ID_RE.test(peerId) || !peerToken) {
+    res.status(400).json({ error: 'Missing room, peerId, or token' });
+    return;
+  }
+  if (!meetingRoomStore.verifyPeer(roomId, peerId, peerToken)) {
+    res.status(403).json({ error: 'Unauthorized meeting snapshot' });
+    return;
+  }
+  res.json({
+    ok: true,
+    snapshot: meetingRoomStore.getSnapshot(roomId),
+  });
+});
+
+app.get('/api/meetings/:roomId/events', (req, res) => {
+  const roomId = normalizeMeetingRoomId(String(req.params.roomId || ''));
+  const peerId = String(req.query['peerId'] || '');
+  const peerToken = String(req.query['token'] || '');
+  if (!roomId || !MEETING_PEER_ID_RE.test(peerId) || !peerToken) {
+    res.status(400).json({ error: 'Missing room, peerId, or token' });
+    return;
+  }
+  if (!meetingRoomStore.verifyPeer(roomId, peerId, peerToken)) {
+    res.status(403).json({ error: 'Unauthorized meeting stream' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let roomStreams = meetingSseStreams.get(roomId);
+  if (!roomStreams) {
+    roomStreams = new Map();
+    meetingSseStreams.set(roomId, roomStreams);
+  }
+  const previous = roomStreams.get(peerId);
+  if (previous && previous !== res) {
+    try {
+      previous.end();
+    } catch {
+      // Ignore closed previous stream
+    }
+  }
+  roomStreams.set(peerId, res);
+
+  sendMeetingSseEvent(res, 'init', meetingRoomStore.getSnapshot(roomId));
+
+  const heartbeatTimer = setInterval(() => {
+    if (!meetingRoomStore.verifyPeer(roomId, peerId, peerToken)) {
+      clearInterval(heartbeatTimer);
+      try {
+        res.end();
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+    try {
+      res.write(': keepalive\n\n');
+    } catch {
+      clearInterval(heartbeatTimer);
+    }
+  }, 15_000);
+  heartbeatTimer.unref();
+
+  req.on('close', () => {
+    clearInterval(heartbeatTimer);
+    const currentMap = meetingSseStreams.get(roomId);
+    if (currentMap && currentMap.get(peerId) === res) {
+      currentMap.delete(peerId);
+      if (currentMap.size === 0) meetingSseStreams.delete(roomId);
+    }
+  });
+});
+
+app.post('/api/meetings/:roomId/signal', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const roomId = normalizeMeetingRoomId(String(req.params.roomId || ''));
+  if (!roomId) {
+    res.status(400).json({ error: 'Invalid meeting room ID' });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const fromPeerId = typeof body['peerId'] === 'string' ? body['peerId'] : '';
+  const peerToken = typeof body['peerToken'] === 'string' ? body['peerToken'] : '';
+  if (!meetingRoomStore.verifyPeer(roomId, fromPeerId, peerToken)) {
+    res.status(403).json({ error: 'Unauthorized participant' });
+    return;
+  }
+  if (!isValidSignalEnvelope(body)) {
+    res.status(400).json({ error: 'Invalid WebRTC signal payload' });
+    return;
+  }
+  if (body.toPeerId === fromPeerId) {
+    res.status(400).json({ error: 'Cannot signal self' });
+    return;
+  }
+  const delivered = sendMeetingEventToPeer(roomId, body.toPeerId, 'signal', {
+    fromPeerId,
+    kind: body.kind,
+    payload: body.payload,
+  });
+  res.json({ ok: true, delivered });
+});
+
+app.post('/api/meetings/:roomId/media', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const roomId = normalizeMeetingRoomId(String(req.params.roomId || ''));
+  if (!roomId) {
+    res.status(400).json({ error: 'Invalid meeting room ID' });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const peerId = typeof body['peerId'] === 'string' ? body['peerId'] : '';
+  const peerToken = typeof body['peerToken'] === 'string' ? body['peerToken'] : '';
+  const updated = meetingRoomStore.updateMedia(roomId, peerId, peerToken, body['media']);
+  if (!updated) {
+    res.status(403).json({ error: 'Unauthorized participant' });
+    return;
+  }
+  broadcastMeetingEvent(roomId, 'peer:media', { peerId, media: updated }, peerId);
+  res.json({ ok: true, media: updated });
+});
+
+app.post('/api/meetings/:roomId/chat', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const roomId = normalizeMeetingRoomId(String(req.params.roomId || ''));
+  if (!roomId) {
+    res.status(400).json({ error: 'Invalid meeting room ID' });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const peerId = typeof body['peerId'] === 'string' ? body['peerId'] : '';
+  const peerToken = typeof body['peerToken'] === 'string' ? body['peerToken'] : '';
+  const added = meetingRoomStore.addChatMessage({
+    roomId,
+    peerId,
+    peerToken,
+    text: body['text'],
+    messageId: typeof body['messageId'] === 'string' ? body['messageId'] : undefined,
+  });
+  if (!added) {
+    res.status(400).json({ error: 'Could not send message' });
+    return;
+  }
+  if (!added.duplicate) {
+    broadcastMeetingEvent(roomId, 'chat:message', added.message);
+  }
+  res.json({ ok: true, message: added.message });
+});
+
+app.post('/api/meetings/:roomId/leave', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!hasAllowedBearerMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+  const roomId = normalizeMeetingRoomId(String(req.params.roomId || ''));
+  if (!roomId) {
+    res.status(400).json({ error: 'Invalid meeting room ID' });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const peerId = typeof body['peerId'] === 'string' ? body['peerId'] : '';
+  const peerToken = typeof body['peerToken'] === 'string' ? body['peerToken'] : undefined;
+  const removed = meetingRoomStore.leaveParticipant(roomId, peerId, peerToken);
+  if (!removed) {
+    res.status(403).json({ error: 'Unauthorized leave request' });
+    return;
+  }
+  const currentMap = meetingSseStreams.get(roomId);
+  if (currentMap?.has(peerId)) {
+    const stream = currentMap.get(peerId);
+    currentMap.delete(peerId);
+    if (currentMap.size === 0) meetingSseStreams.delete(roomId);
+    try {
+      stream?.end();
+    } catch {
+      // Ignore
+    }
+  }
+  broadcastMeetingEvent(roomId, 'peer:left', { peerId });
+  res.json({ ok: true });
+});
 
 app.get('/api/r2/status', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');

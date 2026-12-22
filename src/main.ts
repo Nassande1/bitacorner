@@ -46,7 +46,6 @@ import {
   connectWorkspaceWithGoogle,
   createCalendarEvent,
   createContact,
-  createMeetSpace,
   createTask,
   initWorkspaceAuth,
   isWorkspaceConnected,
@@ -63,8 +62,12 @@ import {
 import {
   buildMeetingShareText,
   createInstantMeeting,
+  extractMeetingRoomId,
+  extractMeetingTitleFromUrl,
+  isSafeMeetingRoomId,
   isValidInstantMeetingUrl,
 } from './meetingLinkUtils';
+import { MeetingRoomManager } from './meetingRoom';
 import {
   getBackgroundPushActive,
   getPwaInstallState,
@@ -156,7 +159,6 @@ import {
   touchMyPresence,
   triggerGoogleOneTap,
   unblockUser,
-  updateMeetupMeetUri,
   updateMyProfiles,
   updateNotificationSettings,
   updatePost,
@@ -216,7 +218,6 @@ import {
   MEDIA_IMAGE_DATA_URL_MAX,
   MEETUP_DESC_MAX,
   MEETUP_TITLE_MAX,
-  MEETUP_URL_REGEX,
   NAME_MAX,
   POST_MAX,
   REQUEST_MESSAGE_MAX,
@@ -511,6 +512,18 @@ let pendingProfileUsername: string | null = readPendingParamFromUrlOrStorage(
   PENDING_PROFILE_STORAGE_KEY,
   /^[a-zA-Z0-9_.]{1,32}$/
 )?.toLowerCase() ?? null;
+const initialMeetDeepLink: { roomId: string; title: string } | null = (() => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawRoom = (params.get('meet') || '').trim().toLowerCase();
+    if (!isSafeMeetingRoomId(rawRoom)) return null;
+    const rawTitle = (params.get('title') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    return { roomId: rawRoom, title: rawTitle };
+  } catch {
+    return null;
+  }
+})();
+let handledInitialMeetDeepLink = false;
 let toastTimer: number | undefined;
 
 function readPendingParamFromUrlOrStorage(
@@ -806,7 +819,6 @@ function openInstantMeetingModal(options?: {
   initialTitle?: string;
   onSendToChat?: (url: string, title: string) => Promise<void>;
   sendToChatLabel?: string;
-  onUseGoogleMeet?: () => void;
 }): void {
   let current = createInstantMeeting(options?.initialTitle || '');
   const hasNativeShare =
@@ -814,10 +826,10 @@ function openInstantMeetingModal(options?: {
 
   openModal(`
     <div class="instant-meet-modal">
-      <div class="instant-meet-badge">No sign-in needed</div>
+      <div class="instant-meet-badge">Built-in Video Room · No sign-in</div>
       <h2>Create Meeting Link</h2>
       <p class="instant-meet-lead">
-        Share this free video room link with anyone — they can join right from their phone or computer without signing in.
+        Host video, audio, screen sharing, and live chat directly inside Bitacorner — share this link so anyone can join with zero sign-in.
       </p>
 
       <div class="instant-meet-field">
@@ -853,46 +865,36 @@ function openInstantMeetingModal(options?: {
             ? `<button type="button" class="btn primary" id="instant-meet-send-chat-btn">${escapeHtml(options.sendToChatLabel || 'Send in Chat')}</button>`
             : ''
         }
-        <a
-          id="instant-meet-open-link"
+        <button
+          type="button"
+          id="instant-meet-open-btn"
           class="btn ${options?.onSendToChat ? '' : 'primary'}"
-          href="${escapeHtml(current.url)}"
-          target="_blank"
-          rel="noopener noreferrer"
-        >Open Meeting Room</a>
+        >Start Meeting Now</button>
       </div>
 
       <div class="instant-meet-secondary-row">
         <button type="button" class="btn btn-compact" id="instant-meet-regen-btn" style="min-height:40px">New Link</button>
-        ${
-          options?.onUseGoogleMeet
-            ? `<button type="button" class="btn btn-compact" id="instant-meet-google-btn" style="min-height:40px">Use Google Meet</button>`
-            : `<button type="button" class="btn btn-compact" id="instant-meet-close-btn" style="min-height:40px">Done</button>`
-        }
+        <button type="button" class="btn btn-compact" id="instant-meet-close-btn" style="min-height:40px">Done</button>
       </div>
 
       <p class="instant-meet-note">
-        Hosted on free Jitsi Meet rooms so guests never need a Google account or app login.
+        Runs directly inside Bitacorner — no outside meeting apps or sign-in needed.
       </p>
     </div>
   `);
 
   const titleInput = document.getElementById('instant-meet-title-input') as HTMLInputElement | null;
   const urlInput = document.getElementById('instant-meet-url-input') as HTMLTextAreaElement | null;
-  const openLink = document.getElementById('instant-meet-open-link') as HTMLAnchorElement | null;
+  const openBtn = document.getElementById('instant-meet-open-btn') as HTMLButtonElement | null;
   const copyBtn = document.getElementById('instant-meet-copy-btn') as HTMLButtonElement | null;
   const shareBtn = document.getElementById('instant-meet-share-btn') as HTMLButtonElement | null;
   const regenBtn = document.getElementById('instant-meet-regen-btn') as HTMLButtonElement | null;
   const sendChatBtn = document.getElementById('instant-meet-send-chat-btn') as HTMLButtonElement | null;
-  const googleBtn = document.getElementById('instant-meet-google-btn') as HTMLButtonElement | null;
   const closeBtn = document.getElementById('instant-meet-close-btn') as HTMLButtonElement | null;
 
   const getActiveTitle = () => (titleInput?.value || '').replace(/\s+/g, ' ').trim();
   const syncDisplay = () => {
     if (urlInput) urlInput.value = current.url;
-    if (openLink && isValidInstantMeetingUrl(current.url)) {
-      openLink.href = current.url;
-    }
   };
 
   urlInput?.addEventListener('click', () => {
@@ -901,11 +903,8 @@ function openInstantMeetingModal(options?: {
 
   titleInput?.addEventListener('input', () => {
     const activeTitle = getActiveTitle();
-    current = {
-      ...current,
-      title: activeTitle,
-      shareText: buildMeetingShareText(current.url, activeTitle),
-    };
+    current = createInstantMeeting(activeTitle, current.roomId);
+    syncDisplay();
   });
 
   regenBtn?.addEventListener('click', () => {
@@ -949,6 +948,13 @@ function openInstantMeetingModal(options?: {
     toast(ok ? 'Meeting invite copied' : 'Copy the meeting link above');
   });
 
+  openBtn?.addEventListener('click', () => {
+    const activeTitle = getActiveTitle();
+    const targetRoomId = current.roomId;
+    closeModal();
+    void meetingRoomManager.open(targetRoomId, { title: activeTitle });
+  });
+
   sendChatBtn?.addEventListener('click', async () => {
     if (!options?.onSendToChat) return;
     if (!isValidInstantMeetingUrl(current.url)) {
@@ -965,11 +971,6 @@ function openInstantMeetingModal(options?: {
       sendChatBtn.textContent = options.sendToChatLabel || 'Send in Chat';
       toast(err instanceof Error ? err.message : 'Could not share meeting link');
     }
-  });
-
-  googleBtn?.addEventListener('click', () => {
-    closeModal();
-    options?.onUseGoogleMeet?.();
   });
 
   closeBtn?.addEventListener('click', () => closeModal());
@@ -1674,6 +1675,13 @@ const callManager = new CallManager({
     const profile = publicProfiles.find((m) => m.uid === uid) ?? (publicProfile?.uid === uid ? publicProfile : null);
     return getMemberPhotoUrl(uid, profile?.photoUrl) || '';
   },
+  onToast: (message) => toast(message),
+});
+
+const meetingRoomManager = new MeetingRoomManager({
+  getDefaultName: () => publicProfile?.name || currentUser?.displayName || '',
+  getDefaultUid: () => currentUser?.uid || undefined,
+  copyText: (text) => copyTextUniversal(text),
   onToast: (message) => toast(message),
 });
 
@@ -4571,7 +4579,6 @@ function renderMeetupCardHtml(meetup: MeetupRecord): string {
   const goingCount = rsvps.filter((r) => r.status === 'going').length;
   const interestedCount = rsvps.filter((r) => r.status === 'interested').length;
   const myRsvp = currentUser ? rsvps.find((r) => r.uid === currentUser?.uid)?.status : undefined;
-  const hasMeetUri = Boolean(meetup.meetUri && MEETUP_URL_REGEX.test(meetup.meetUri));
   const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${meetup.lat},${meetup.lng}`)}`;
 
   return `
@@ -4595,13 +4602,7 @@ function renderMeetupCardHtml(meetup: MeetupRecord): string {
         <button type="button" class="btn ${myRsvp === 'going' ? 'primary' : ''}" data-meetup-rsvp="going" data-meetup-id="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">Going (${goingCount})</button>
         <button type="button" class="btn ${myRsvp === 'interested' ? 'primary' : ''}" data-meetup-rsvp="interested" data-meetup-id="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">Interested (${interestedCount})</button>
         <a class="btn" href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer" style="padding:6px 11px;font-size:12px;text-decoration:none">Open Map</a>
-        ${
-          hasMeetUri && meetup.meetUri
-            ? `<a class="btn" href="${escapeHtml(meetup.meetUri)}" target="_blank" rel="noopener noreferrer" style="padding:6px 11px;font-size:12px;text-decoration:none">Join Meet</a>`
-            : isMine
-            ? `<button type="button" class="btn" data-meetup-add-meet="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">+ Meet Link</button>`
-            : ''
-        }
+        <button type="button" class="btn primary" data-meetup-join-room="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">Join Video Room</button>
         <button type="button" class="btn" data-meetup-calendar="${escapeHtml(meetup.id)}" style="padding:6px 11px;font-size:12px">+ Google Calendar</button>
       </div>
     </article>`;
@@ -4656,29 +4657,14 @@ function bindMeetupCardActions(container: HTMLElement): void {
     });
   });
 
-  container.querySelectorAll<HTMLButtonElement>('[data-meetup-add-meet]').forEach((btn) => {
+  container.querySelectorAll<HTMLButtonElement>('[data-meetup-join-room]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const meetupId = btn.dataset.meetupAddMeet;
+      const meetupId = btn.dataset.meetupJoinRoom;
       const meetup = meetupsList.find((m) => m.id === meetupId);
       if (!meetup) return;
-      ensureWorkspaceConnected(
-        'Connect Google Workspace to attach a Google Meet room to this meetup.',
-        () => {
-          openWorkspaceConfirmModal({
-            title: 'Create & Attach Google Meet?',
-            message: `Create a Google Meet link and attach it to "${meetup.title}"?`,
-            confirmLabel: 'Create & Attach',
-            onConfirm: async () => {
-              const space = await createMeetSpace();
-              if (!space.meetingUri) {
-                throw new Error('Google Meet did not return a meeting URL.');
-              }
-              await updateMeetupMeetUri(meetup.id, space.meetingUri);
-              toast('Google Meet link added to meetup');
-            },
-          });
-        }
-      );
+      const cleanId = meetup.id.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24) || 'event';
+      const roomId = `meetup-${cleanId}`.slice(0, 48);
+      void meetingRoomManager.open(roomId, { title: meetup.title });
     });
   });
 
@@ -4705,7 +4691,6 @@ function bindMeetupCardActions(container: HTMLElement): void {
                   : meetup.locationName,
                 description: [
                   meetup.description,
-                  meetup.meetUri ? `Google Meet: ${meetup.meetUri}` : '',
                   `Hosted by @${meetup.hostUsername} on Bitacorner`,
                 ]
                   .filter(Boolean)
@@ -4957,13 +4942,12 @@ function openGoLiveModal(): void {
       <label class="field-label" id="live-starts-wrap" hidden>Start Date &amp; Time
         <input id="live-starts-input" type="datetime-local" value="${defaultLocal}">
       </label>
-      <label class="field-label">Meeting / Video Link (optional HTTPS)
+      <label class="field-label">Built-in Video Room (optional)
         <div class="live-url-row">
-          <input id="live-url-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" placeholder="https://zoom.us/j/... · meet.google.com/... · Jitsi · YouTube · .mp4">
-          <button type="button" class="btn primary" id="live-gen-jitsi-btn">Instant Link</button>
-          <button type="button" class="btn" id="live-gen-meet-btn">Google Meet</button>
+          <input id="live-url-input" type="url" readonly maxlength="${LIVE_STREAM_URL_MAX}" placeholder="Tap Create Video Room to attach a Bitacorner room">
+          <button type="button" class="btn primary" id="live-gen-room-btn">Create Video Room</button>
         </div>
-        <span style="font-size:11px;color:var(--muted);font-weight:400">Tap <b>Instant Link</b> for a free video room with zero sign-in, paste a <b>Zoom / YouTube Live / .mp4</b> link, or tap <b>Google Meet</b>.</span>
+        <span style="font-size:11px;color:var(--muted);font-weight:400">All live video rooms run directly inside Bitacorner (video, audio, screen share &amp; chat — no external links like Zoom, Google Meet, or Jitsi).</span>
       </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
         <button type="button" class="btn" id="live-cancel-btn">Cancel</button>
@@ -4974,42 +4958,19 @@ function openGoLiveModal(): void {
   const statusSel = document.getElementById('live-status-input') as HTMLSelectElement | null;
   const startsWrap = document.getElementById('live-starts-wrap');
   const createBtn = document.getElementById('live-create-btn') as HTMLButtonElement | null;
-  const genJitsiBtn = document.getElementById('live-gen-jitsi-btn') as HTMLButtonElement | null;
-  const genMeetBtn = document.getElementById('live-gen-meet-btn') as HTMLButtonElement | null;
+  const genRoomBtn = document.getElementById('live-gen-room-btn') as HTMLButtonElement | null;
   statusSel?.addEventListener('change', () => {
     const isSched = statusSel.value === 'scheduled';
     if (startsWrap) startsWrap.hidden = !isSched;
     if (createBtn) createBtn.textContent = isSched ? 'Schedule & Create Link' : 'Go Live & Create Link';
   });
-  genJitsiBtn?.addEventListener('click', () => {
+  genRoomBtn?.addEventListener('click', () => {
     const urlInput = document.getElementById('live-url-input') as HTMLInputElement | null;
     const titleEl = document.getElementById('live-title-input') as HTMLInputElement | null;
     if (!urlInput) return;
     const meeting = createInstantMeeting(titleEl?.value.trim() || '');
     urlInput.value = meeting.url;
-    toast('Free instant meeting link attached (no sign-in needed)');
-  });
-  genMeetBtn?.addEventListener('click', async () => {
-    const urlInput = document.getElementById('live-url-input') as HTMLInputElement | null;
-    if (!urlInput) return;
-    genMeetBtn.disabled = true;
-    genMeetBtn.textContent = 'Creating…';
-    try {
-      if (!isWorkspaceConnected()) {
-        await connectWorkspaceWithGoogle();
-      }
-      const space = await createMeetSpace();
-      if (!space.meetingUri) {
-        throw new Error('Could not generate a Meet link');
-      }
-      urlInput.value = space.meetingUri;
-      toast('Google Meet link created and attached');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Connect Google Workspace to create a Meet link');
-    } finally {
-      genMeetBtn.disabled = false;
-      genMeetBtn.textContent = 'Google Meet';
-    }
+    toast('Built-in Bitacorner video room link attached');
   });
   document.getElementById('live-cancel-btn')?.addEventListener('click', closeModal);
 
@@ -5025,7 +4986,7 @@ function openGoLiveModal(): void {
     const rawUrl = urlEl.value.trim();
 
     if (rawUrl && !isValidLiveStreamHttpsUrl(rawUrl)) {
-      toast('Stream link must start with https://');
+      toast('Only built-in Bitacorner video room links are supported — tap Create Video Room.');
       return;
     }
 
@@ -5101,26 +5062,22 @@ function openLiveStreamRoomModal(streamId: string): void {
   const sourceDetails = getStreamSourceDetails(parsed);
 
   let stageHtml = '';
-  if (parsed.kind === 'youtube') {
-    stageHtml = `<iframe class="live-stage-embed" src="${escapeHtml(parsed.embedUrl)}" title="${escapeHtml(stream.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
-  } else if (parsed.kind === 'video') {
-    stageHtml = `<video class="live-stage-video" src="${escapeHtml(parsed.mediaUrl)}" controls playsinline></video>`;
-  } else if (parsed.kind !== 'none') {
+  if (parsed.kind === 'bitacorner') {
     stageHtml = `
       <div class="live-stage-placeholder">
-        <div class="live-stage-badge">${escapeHtml(sourceDetails.isMeeting ? 'Group Meeting' : 'Live Stream')}</div>
+        <div class="live-stage-badge">Built-in Video Room</div>
         <div class="live-stage-title">${escapeHtml(sourceDetails.heading)}</div>
         <p>${escapeHtml(sourceDetails.helperText)}</p>
         <div class="live-stage-actions">
-          <a class="btn primary" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceDetails.ctaLabel)}</a>
-          <button type="button" class="btn live-stage-secondary-btn" id="live-btn-copy-video-url">Copy Video Link</button>
+          <button type="button" class="btn primary" id="live-btn-join-native-room">${escapeHtml(sourceDetails.ctaLabel)}</button>
+          <button type="button" class="btn live-stage-secondary-btn" id="live-btn-copy-video-url">Copy Room Link</button>
         </div>
       </div>`;
   } else {
     stageHtml = `
       <div class="live-stage-placeholder" id="live-stage-placeholder">
         <div class="live-stage-title">${isHost ? 'Host Broadcast Studio' : 'Live Q&amp;A Room Open'}</div>
-        <p>${isHost ? 'Start your camera or share your screen to preview live, tap Instant Link for a free group video room, or paste a Zoom / Google Meet / YouTube Live link.' : 'Live chat and student questions are open right now. When the host adds a Zoom, Google Meet, Jitsi Meet, or YouTube Live link, it appears here.'}</p>
+        <p>${isHost ? 'Tap Create Video Room to launch built-in group video, audio, and screen sharing right inside Bitacorner — or start camera preview below.' : 'Live chat and student questions are open right now. When the host starts the Bitacorner video room, it appears here.'}</p>
       </div>`;
   }
 
@@ -5164,21 +5121,15 @@ function openLiveStreamRoomModal(streamId: string): void {
                <button type="button" class="btn" id="live-btn-screen">Share Screen</button>
                <button type="button" class="btn" id="live-btn-mute" hidden>Mute Mic</button>
                <button type="button" class="btn" id="live-btn-stop-media" hidden>Stop Preview</button>
-               <button type="button" class="btn" id="live-btn-link">Video Link</button>
-               <button type="button" class="btn primary" id="live-btn-gen-jitsi">Instant Link</button>
-               <button type="button" class="btn" id="live-btn-gen-meet">Google Meet</button>
+               <button type="button" class="btn primary" id="live-btn-gen-room">${parsed.kind === 'bitacorner' ? 'New Video Room' : 'Create Video Room'}</button>
                ${stream.status === 'scheduled' ? '<button type="button" class="btn primary" id="live-btn-start-now">Start Live</button>' : ''}
                ${stream.status !== 'ended' ? '<button type="button" class="btn live-end-btn" id="live-btn-end">End Stream</button>' : ''}
                <button type="button" class="more" id="live-btn-delete" style="color:#c93b3b;margin-left:auto">Delete</button>
-             </div>
-             <form id="live-link-editor" class="live-chat-form" hidden style="border:1px solid var(--line);border-radius:10px">
-               <input id="live-link-editor-input" type="url" maxlength="${LIVE_STREAM_URL_MAX}" value="${escapeHtml(stream.streamUrl || '')}" placeholder="https://zoom.us/j/... · meet.google.com/... · Jitsi · YouTube · .mp4">
-               <button type="submit" class="btn primary">Save</button>
-             </form>`
-          : parsed.kind !== 'none'
+             </div>`
+          : parsed.kind === 'bitacorner'
             ? `<div class="live-viewer-bar">
-                 <a class="btn primary" href="${escapeHtml(parsed.openUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceDetails.ctaLabel)}</a>
-                 <button type="button" class="btn" id="live-btn-copy-video-url-bar">Copy Video Link</button>
+                 <button type="button" class="btn primary" id="live-btn-join-native-room-bar">${escapeHtml(sourceDetails.ctaLabel)}</button>
+                 <button type="button" class="btn" id="live-btn-copy-video-url-bar">Copy Room Link</button>
                </div>`
             : ''
       }
@@ -5283,6 +5234,14 @@ function openLiveStreamRoomModal(streamId: string): void {
       'Join link copied — send it to members to enter'
     );
   });
+  if (parsed.kind === 'bitacorner') {
+    const joinNativeRoom = () => {
+      closeModal();
+      void meetingRoomManager.open(parsed.roomId, { title: stream.title });
+    };
+    document.getElementById('live-btn-join-native-room')?.addEventListener('click', joinNativeRoom);
+    document.getElementById('live-btn-join-native-room-bar')?.addEventListener('click', joinNativeRoom);
+  }
   if (parsed.kind !== 'none') {
     const copyVideoHandler = async () => {
       const copied = await copyTextUniversal(parsed.openUrl);
@@ -5298,7 +5257,6 @@ function openLiveStreamRoomModal(streamId: string): void {
     const muteBtn = document.getElementById('live-btn-mute') as HTMLButtonElement | null;
     const stopBtn = document.getElementById('live-btn-stop-media') as HTMLButtonElement | null;
     const elapsedEl = document.getElementById('live-room-elapsed');
-    const linkEditorForm = document.getElementById('live-link-editor') as HTMLFormElement | null;
 
     const attachLocalStream = (mediaStream: MediaStream) => {
       stopLocalBroadcastMedia();
@@ -5346,7 +5304,7 @@ function openLiveStreamRoomModal(streamId: string): void {
       try {
         const ms = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
         attachLocalStream(ms);
-        toast('Camera preview active — add a Meet/YouTube link to share with all students');
+        toast('Camera preview active — tap Create Video Room to meet inside Bitacorner');
       } catch {
         toast('Camera or mic permission denied');
       }
@@ -5354,15 +5312,40 @@ function openLiveStreamRoomModal(streamId: string): void {
 
     document.getElementById('live-btn-screen')?.addEventListener('click', async () => {
       if (!navigator.mediaDevices?.getDisplayMedia) {
-        toast('Screen sharing is not supported on this device');
+        toast('Screen sharing is not supported on this device — try desktop Chrome, Edge, or Firefox.');
         return;
       }
       try {
-        const ms = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        let ms: MediaStream;
+        try {
+          ms = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        } catch (audioErr) {
+          const audioErrName =
+            audioErr && typeof audioErr === 'object' ? String((audioErr as { name?: unknown }).name || '') : '';
+          if (
+            audioErrName === 'NotSupportedError' ||
+            audioErrName === 'OverconstrainedError' ||
+            audioErrName === 'TypeError'
+          ) {
+            ms = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          } else {
+            throw audioErr;
+          }
+        }
         attachLocalStream(ms);
         toast('Screen preview active');
-      } catch {
-        toast('Screen sharing cancelled');
+      } catch (err) {
+        const name = err && typeof err === 'object' ? String((err as { name?: unknown }).name || '') : '';
+        const msg = err && typeof err === 'object' ? String((err as { message?: unknown }).message || '').toLowerCase() : '';
+        if (msg.includes('permissions policy') || msg.includes('feature policy') || msg.includes('disallowed')) {
+          toast('Screen sharing is blocked inside this preview frame — open Bitacorner in its own browser tab.');
+        } else if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+          toast('Screen sharing was blocked — allow screen recording in your browser or system settings.');
+        } else if (name === 'AbortError') {
+          toast('Screen sharing cancelled');
+        } else {
+          toast('Screen sharing is not supported on this browser or device.');
+        }
       }
     });
 
@@ -5386,72 +5369,21 @@ function openLiveStreamRoomModal(streamId: string): void {
       if (elapsedEl) elapsedEl.hidden = true;
     });
 
-    document.getElementById('live-btn-link')?.addEventListener('click', () => {
-      if (!linkEditorForm) return;
-      linkEditorForm.hidden = !linkEditorForm.hidden;
-      if (!linkEditorForm.hidden) {
-        (document.getElementById('live-link-editor-input') as HTMLInputElement | null)?.focus();
-      }
-    });
-
-    const hostGenJitsiBtn = document.getElementById('live-btn-gen-jitsi') as HTMLButtonElement | null;
-    hostGenJitsiBtn?.addEventListener('click', async () => {
-      hostGenJitsiBtn.disabled = true;
-      hostGenJitsiBtn.textContent = 'Creating…';
+    const hostGenRoomBtn = document.getElementById('live-btn-gen-room') as HTMLButtonElement | null;
+    hostGenRoomBtn?.addEventListener('click', async () => {
+      hostGenRoomBtn.disabled = true;
+      hostGenRoomBtn.textContent = 'Creating…';
       try {
         const meeting = createInstantMeeting(stream.title);
         await updateLiveStream(streamId, { streamUrl: meeting.url });
         const refreshed = liveStreamsList.find((s) => s.id === streamId);
         if (refreshed) refreshed.streamUrl = meeting.url;
-        toast('Instant meeting link added (no sign-in needed)');
+        toast('Bitacorner video room ready');
         openLiveStreamRoomModal(streamId);
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Could not attach instant meeting link');
-        hostGenJitsiBtn.disabled = false;
-        hostGenJitsiBtn.textContent = 'Instant Link';
-      }
-    });
-
-    const hostGenMeetBtn = document.getElementById('live-btn-gen-meet') as HTMLButtonElement | null;
-    hostGenMeetBtn?.addEventListener('click', async () => {
-      hostGenMeetBtn.disabled = true;
-      hostGenMeetBtn.textContent = 'Creating…';
-      try {
-        if (!isWorkspaceConnected()) {
-          await connectWorkspaceWithGoogle();
-        }
-        const space = await createMeetSpace();
-        if (!space.meetingUri) {
-          throw new Error('Could not generate a Meet link');
-        }
-        await updateLiveStream(streamId, { streamUrl: space.meetingUri });
-        const refreshed = liveStreamsList.find((s) => s.id === streamId);
-        if (refreshed) refreshed.streamUrl = space.meetingUri;
-        toast('Google Meet link added to this live room');
-        openLiveStreamRoomModal(streamId);
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Connect Google Workspace to create a Meet link');
-        hostGenMeetBtn.disabled = false;
-        hostGenMeetBtn.textContent = 'Google Meet';
-      }
-    });
-
-    linkEditorForm?.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const inputEl = document.getElementById('live-link-editor-input') as HTMLInputElement | null;
-      const clean = (inputEl?.value || '').trim();
-      if (clean && !isValidLiveStreamHttpsUrl(clean)) {
-        toast('Stream link must start with https://');
-        return;
-      }
-      try {
-        await updateLiveStream(streamId, { streamUrl: clean });
-        toast('Stream link updated');
-        const refreshed = liveStreamsList.find((s) => s.id === streamId);
-        if (refreshed) refreshed.streamUrl = clean;
-        openLiveStreamRoomModal(streamId);
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Could not update stream link');
+        toast(err instanceof Error ? err.message : 'Could not create video room');
+        hostGenRoomBtn.disabled = false;
+        hostGenRoomBtn.textContent = 'Create Video Room';
       }
     });
 
@@ -6585,7 +6517,9 @@ function renderChatMessageContentHtml(
       parts.push(`<div class="chat-forwarded-label">Forwarded from ${escapeHtml(fwdParsed.forwardedFrom)}</div>`);
     }
     const cleanText = fwdParsed.body;
-    const meetMatch = cleanText.match(/^Google Meet link:\s*(https:\/\/meet\.google\.com\/[^\s]+)$/i);
+    const bcMeetUrlMatch = cleanText.match(/https?:\/\/[^\s]*[?&]meet=[a-z0-9][a-z0-9-]{7,47}[^\s]*/i);
+    const bcMeetRoomId = bcMeetUrlMatch ? extractMeetingRoomId(bcMeetUrlMatch[0]) : null;
+    const bcMeetTitle = bcMeetUrlMatch ? extractMeetingTitleFromUrl(bcMeetUrlMatch[0]) : '';
     const placeMatch = cleanText.match(/^Meetup location:\s*(.+)$/);
     const driveMatch = cleanText.match(/^Drive file:\s*(.+?)\s*\|\s*(https:\/\/(?:drive|docs)\.google\.com\/[^\s]+)$/i);
     const matchedSticker = CHAT_STICKER_LIST.find((s) => s.code === cleanText);
@@ -6596,12 +6530,12 @@ function renderChatMessageContentHtml(
           <span style="font-size:24px;line-height:1">${matchedSticker.emoji}</span>
           <span>${escapeHtml(matchedSticker.label)}</span>
         </div>`);
-    } else if (meetMatch) {
+    } else if (bcMeetRoomId) {
       parts.push(`
         <div class="chat-card">
-          <div class="chat-card-title">Google Meet Room</div>
-          <div class="chat-card-sub">${escapeHtml(meetMatch[1])}</div>
-          <a class="chat-card-btn" href="${escapeHtml(meetMatch[1])}" target="_blank" rel="noopener noreferrer">Join Meet</a>
+          <div class="chat-card-title">${escapeHtml(bcMeetTitle || 'Bitacorner Meeting')}</div>
+          <div class="chat-card-sub">Built-in video, audio, screen share &amp; chat — no sign-in needed.</div>
+          <button type="button" class="chat-card-btn" data-join-bc-meet="${escapeHtml(bcMeetRoomId)}" data-join-bc-title="${escapeHtml(bcMeetTitle)}">Join Meeting</button>
         </div>`);
     } else if (placeMatch) {
       const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(placeMatch[1])}`;
@@ -6922,32 +6856,6 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
     });
 
     document.getElementById('chat-create-meet-btn')?.addEventListener('click', () => {
-      const startGoogleMeetFlow = () => {
-        ensureWorkspaceConnected(
-          'Connect Google Workspace to create an instant Google Meet room for this chat.',
-          () => {
-            openWorkspaceConfirmModal({
-              title: 'Create & Share Google Meet?',
-              message: `Create a new Google Meet link and share it in "${displayTitle}"?`,
-              confirmLabel: 'Create & Send',
-              onConfirm: async () => {
-                if (!publicProfile) return;
-                const meet = await createMeetSpace();
-                if (!meet.meetingUri) {
-                  throw new Error('Google Meet did not return a meeting link.');
-                }
-                await sendChatMessage(
-                  chat,
-                  publicProfile,
-                  `Google Meet link: ${meet.meetingUri}`
-                );
-                toast('Google Meet link shared in chat');
-              },
-            });
-          }
-        );
-      };
-
       if (!currentUser || !publicProfile) {
         openInstantMeetingModal({ initialTitle: displayTitle });
         return;
@@ -6958,11 +6866,10 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         sendToChatLabel: 'Send in Chat',
         onSendToChat: async (url, title) => {
           if (!publicProfile) return;
-          const prefix = title ? `Meeting "${title}"` : 'Meeting link';
-          await sendChatMessage(chat, publicProfile, `${prefix} (no sign-in needed): ${url}`);
+          const prefix = title ? `Meeting "${title}"` : 'Bitacorner Meeting';
+          await sendChatMessage(chat, publicProfile, `${prefix} (join in app, no sign-in needed): ${url}`);
           toast('Meeting link shared in chat');
         },
-        onUseGoogleMeet: startGoogleMeetFlow,
       });
     });
 
@@ -7303,6 +7210,14 @@ async function renderMessages(queryText = '', skipFetch = false): Promise<void> 
         img.addEventListener('click', () => {
           const src = img.dataset.lightboxImg;
           if (src) openImageLightboxModal(src, img.dataset.lightboxCaption || 'Shared Photo');
+        });
+      });
+
+      box.querySelectorAll<HTMLButtonElement>('[data-join-bc-meet]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const rid = btn.dataset.joinBcMeet;
+          if (!rid) return;
+          void meetingRoomManager.open(rid, { title: btn.dataset.joinBcTitle || '' });
         });
       });
 
@@ -11174,7 +11089,12 @@ onAuthStateChanged(auth, async (user) => {
     await renderCurrentView();
     const openedInvite = await handlePendingInviteIfNeeded();
     const openedDeepLink = !openedInvite && (await handlePendingDeepLinksIfNeeded());
-    if (
+    if (initialMeetDeepLink && !handledInitialMeetDeepLink) {
+      handledInitialMeetDeepLink = true;
+      void meetingRoomManager.open(initialMeetDeepLink.roomId, {
+        title: initialMeetDeepLink.title,
+      });
+    } else if (
       !openedInvite &&
       !openedDeepLink &&
       currentUser &&
@@ -11242,5 +11162,11 @@ onAuthStateChanged(auth, async (user) => {
     syncActiveTabChrome(activeTab);
     renderTopbar();
     await renderCurrentView();
+    if (initialMeetDeepLink && !handledInitialMeetDeepLink) {
+      handledInitialMeetDeepLink = true;
+      void meetingRoomManager.open(initialMeetDeepLink.roomId, {
+        title: initialMeetDeepLink.title,
+      });
+    }
   }
 });

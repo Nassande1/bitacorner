@@ -21,13 +21,7 @@ export const LIVE_STREAM_MSG_MAX = 300;
 export const LIVE_STREAM_URL_MAX = 512;
 
 export type ParsedStreamSource =
-  | { kind: 'youtube'; embedUrl: string; openUrl: string; label: string }
-  | { kind: 'meet'; openUrl: string; label: string }
-  | { kind: 'zoom'; openUrl: string; label: string }
-  | { kind: 'jitsi'; openUrl: string; label: string }
-  | { kind: 'twitch'; openUrl: string; label: string }
-  | { kind: 'video'; mediaUrl: string; openUrl: string; label: string }
-  | { kind: 'external'; openUrl: string; label: string }
+  | { kind: 'bitacorner'; roomId: string; openUrl: string; label: string }
   | { kind: 'none'; label: string };
 
 export interface StreamSourceDetails {
@@ -37,7 +31,26 @@ export interface StreamSourceDetails {
   isMeeting: boolean;
 }
 
-const SAFE_YOUTUBE_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const SAFE_MEET_ROOM_RE = /^[a-z0-9][a-z0-9-]{7,47}$/;
+
+const BLOCKED_EXTERNAL_HOSTS = [
+  'zoom.us',
+  'meet.google.com',
+  'meet.jit.si',
+  'jitsi.org',
+  'teams.microsoft.com',
+  'teams.live.com',
+  'webex.com',
+  'whereby.com',
+  'twitch.tv',
+  'youtube.com',
+  'youtu.be',
+];
+
+export function isExternalMeetingOrStreamHost(hostname: string): boolean {
+  const host = hostname.replace(/^www\./i, '').toLowerCase();
+  return BLOCKED_EXTERNAL_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
+}
 
 export function isValidLiveStreamHttpsUrl(raw: string): boolean {
   const clean = raw.trim();
@@ -45,36 +58,16 @@ export function isValidLiveStreamHttpsUrl(raw: string): boolean {
   if (clean.length > LIVE_STREAM_URL_MAX) return false;
   try {
     const u = new URL(clean);
-    return u.protocol === 'https:' && Boolean(u.hostname);
+    const isAllowedOrigin =
+      (u.protocol === 'https:' && Boolean(u.hostname)) ||
+      (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'));
+    if (!isAllowedOrigin) return false;
+    if (isExternalMeetingOrStreamHost(u.hostname)) return false;
+    const meetParam = (u.searchParams.get('meet') || '').trim().toLowerCase();
+    return SAFE_MEET_ROOM_RE.test(meetParam);
   } catch {
     return false;
   }
-}
-
-export function extractYouTubeVideoId(raw: string): string | null {
-  let u: URL;
-  try {
-    u = new URL(raw.trim());
-  } catch {
-    return null;
-  }
-  if (u.protocol !== 'https:') return null;
-  const host = u.hostname.replace(/^www\./i, '').toLowerCase();
-  let id = '';
-  if (host === 'youtu.be') {
-    id = u.pathname.replace(/^\/+/, '').split('/')[0] || '';
-  } else if (host === 'youtube.com' || host === 'm.youtube.com') {
-    if (u.pathname === '/watch') {
-      id = u.searchParams.get('v') || '';
-    } else if (u.pathname.startsWith('/live/')) {
-      id = u.pathname.slice('/live/'.length).split('/')[0] || '';
-    } else if (u.pathname.startsWith('/embed/')) {
-      id = u.pathname.slice('/embed/'.length).split('/')[0] || '';
-    } else if (u.pathname.startsWith('/shorts/')) {
-      id = u.pathname.slice('/shorts/'.length).split('/')[0] || '';
-    }
-  }
-  return SAFE_YOUTUBE_ID_RE.test(id) ? id : null;
 }
 
 export function parseLiveStreamSource(rawUrl?: string): ParsedStreamSource {
@@ -83,96 +76,35 @@ export function parseLiveStreamSource(rawUrl?: string): ParsedStreamSource {
     return { kind: 'none', label: 'Live room chat & studio' };
   }
 
-  const ytId = extractYouTubeVideoId(clean);
-  if (ytId) {
+  const u = new URL(clean);
+  const meetParam = (u.searchParams.get('meet') || '').trim().toLowerCase();
+  if (SAFE_MEET_ROOM_RE.test(meetParam)) {
     return {
-      kind: 'youtube',
-      embedUrl: `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=0&rel=0`,
+      kind: 'bitacorner',
+      roomId: meetParam,
       openUrl: clean,
-      label: 'YouTube Live',
+      label: 'Bitacorner Video Room',
     };
   }
-
-  const u = new URL(clean);
-  const host = u.hostname.replace(/^www\./i, '').toLowerCase();
-
-  if (host === 'meet.google.com') {
-    return { kind: 'meet', openUrl: clean, label: 'Google Meet' };
-  }
-  if (host === 'zoom.us' || host.endsWith('.zoom.us')) {
-    return { kind: 'zoom', openUrl: clean, label: 'Zoom' };
-  }
-  if (host === 'meet.jit.si') {
-    return { kind: 'jitsi', openUrl: clean, label: 'Jitsi Meet' };
-  }
-  if (host === 'twitch.tv' || host === 'm.twitch.tv') {
-    return { kind: 'twitch', openUrl: clean, label: 'Twitch' };
-  }
-  if (/\.(mp4|webm|m4v)(\?|$)/i.test(u.pathname + u.search)) {
-    return { kind: 'video', mediaUrl: clean, openUrl: clean, label: 'Direct stream' };
-  }
-  return { kind: 'external', openUrl: clean, label: host };
+  return { kind: 'none', label: 'Live room chat & studio' };
 }
 
 export function getStreamSourceDetails(parsed: ParsedStreamSource): StreamSourceDetails {
-  switch (parsed.kind) {
-    case 'zoom':
-      return {
-        heading: 'Zoom Meeting',
-        helperText: 'Opens Zoom for group video, audio, and screen sharing. Keep this room open for Bitacorner chat & Q&A.',
-        ctaLabel: 'Join on Zoom',
-        isMeeting: true,
-      };
-    case 'meet':
-      return {
-        heading: 'Google Meet',
-        helperText: 'Opens Google Meet for group video and screen sharing. Keep this room open for Bitacorner chat & Q&A.',
-        ctaLabel: 'Join on Google Meet',
-        isMeeting: true,
-      };
-    case 'jitsi':
-      return {
-        heading: 'Jitsi Meet',
-        helperText: 'Free group video room — no sign-in needed. Keep this room open for Bitacorner chat & Q&A.',
-        ctaLabel: 'Join on Jitsi Meet',
-        isMeeting: true,
-      };
-    case 'twitch':
-      return {
-        heading: 'Twitch Live',
-        helperText: 'Opens Twitch to watch the live broadcast while chatting here with everyone.',
-        ctaLabel: 'Watch on Twitch',
-        isMeeting: false,
-      };
-    case 'external':
-      return {
-        heading: parsed.label,
-        helperText: 'Opens the live session link in a new tab. Keep this room open for chat & Q&A.',
-        ctaLabel: 'Open Live Link',
-        isMeeting: false,
-      };
-    case 'youtube':
-      return {
-        heading: 'YouTube Live',
-        helperText: 'Streaming directly inside Bitacorner with live chat & Q&A below.',
-        ctaLabel: 'Open on YouTube',
-        isMeeting: false,
-      };
-    case 'video':
-      return {
-        heading: 'Direct Stream',
-        helperText: 'Playing directly inside Bitacorner with live chat & Q&A below.',
-        ctaLabel: 'Open Video Link',
-        isMeeting: false,
-      };
-    default:
-      return {
-        heading: 'Live Q&A Room',
-        helperText: 'Add a Zoom, Google Meet, Jitsi Meet, YouTube Live, or video link anytime.',
-        ctaLabel: 'Open Link',
-        isMeeting: false,
-      };
+  if (parsed.kind === 'bitacorner') {
+    return {
+      heading: 'Bitacorner Video Room',
+      helperText:
+        'Built-in group video, audio, screen sharing, and chat right inside Bitacorner — no outside apps or sign-in needed.',
+      ctaLabel: 'Join Video Room',
+      isMeeting: true,
+    };
   }
+  return {
+    heading: 'Live Q&A Room',
+    helperText: 'Start a built-in Bitacorner video room directly inside this app.',
+    ctaLabel: 'Create Video Room',
+    isMeeting: true,
+  };
 }
 
 export function formatLiveElapsed(seconds: number): string {

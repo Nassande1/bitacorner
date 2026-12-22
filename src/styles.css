@@ -5834,6 +5834,874 @@ body {
   font-weight: 700;
 }
 
+/* Built-in Bitacorner Meeting Room */
+.bc-meet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 12000;
+  background: #0c1210;
+  color: #f4f7f5;
+  display: flex;
+  flex-direction: column;
+  font-family: inherit;
+}
+
+.bc-meet-lobby {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+  background: radial-gradient(circle at top right, rgba(16, 185, 129, 0.16), transparent 52%), #0c1210;
+  overflow-y: auto;
+}
+
+.bc-meet-lobby-card {
+  width: 100%;
+  max-width: 420px;
+  background: #141d19;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 20px;
+  padding: 22px 20px 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bc-meet-lobby-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bc-meet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.bc-meet-icon-close {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f7f5;
+  font-size: 16px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.bc-meet-icon-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.bc-meet-lobby-title {
+  margin: 2px 0 0;
+  font-size: 22px;
+  line-height: 1.25;
+  font-weight: 800;
+  color: #ffffff;
+  word-break: break-word;
+}
+
+.bc-meet-lobby-sub {
+  margin: -6px 0 0;
+  font-size: 13px;
+  color: #a7b7af;
+}
+
+.bc-meet-error {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  color: #fecaca;
+  font-size: 13px;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.bc-meet-perm-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fef3c7;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.bc-meet-perm-banner[hidden] {
+  display: none !important;
+}
+
+.bc-meet-perm-banner.is-inline {
+  margin: 8px 12px 0;
+  flex-shrink: 0;
+}
+
+.bc-meet-perm-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bc-meet-perm-copy b {
+  font-size: 12.5px;
+  color: #fde68a;
+}
+
+.bc-meet-perm-copy span {
+  color: #f3e8c8;
+}
+
+.bc-meet-perm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.bc-meet-perm-retry {
+  border: 0;
+  border-radius: 9px;
+  background: #f59e0b;
+  color: #111815;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 750;
+  padding: 7px 12px;
+  min-height: 34px;
+  cursor: pointer;
+}
+
+.bc-meet-perm-retry:hover {
+  background: #fbbf24;
+}
+
+.bc-meet-perm-dismiss {
+  width: 30px;
+  height: 30px;
+  font-size: 13px;
+}
+
+@media (max-width: 480px) {
+  .bc-meet-perm-banner {
+    flex-wrap: wrap;
+  }
+  .bc-meet-perm-actions {
+    margin-left: auto;
+  }
+}
+
+.bc-meet-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bc-meet-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #b7c6be;
+}
+
+.bc-meet-field input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #0d1411;
+  color: #ffffff;
+  font-size: 15px;
+  padding: 0 14px;
+  outline: none;
+}
+
+.bc-meet-field input:focus {
+  border-color: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+}
+
+.bc-meet-lobby-toggles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bc-meet-toggle-btn {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f7f5;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.bc-meet-toggle-btn.is-off {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.42);
+  color: #fecaca;
+}
+
+.bc-meet-join-btn {
+  min-height: 48px;
+  width: 100%;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 700;
+  border-radius: 12px;
+}
+
+.bc-meet-lobby .bc-meet-copy-lobby-btn {
+  min-height: 44px;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f4f7f5;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bc-meet-lobby .bc-meet-copy-lobby-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.bc-meet-lobby-note {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #8fa198;
+  text-align: center;
+}
+
+.bc-meet-room {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  background: #0a100d;
+}
+
+.bc-meet-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: max(12px, env(safe-area-inset-top)) 14px 10px;
+  background: rgba(12, 18, 16, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.bc-meet-header-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bc-meet-live-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22);
+  flex: none;
+}
+
+.bc-meet-header-text {
+  min-width: 0;
+}
+
+.bc-meet-room-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bc-meet-room-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #9db0a6;
+}
+
+.bc-meet-invite-btn {
+  flex: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.bc-meet-invite-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.bc-meet-stage-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.bc-meet-grid {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  align-content: center;
+  justify-content: center;
+  grid-template-columns: 1fr;
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.bc-meet-grid[data-count="2"] {
+  grid-template-columns: 1fr;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.bc-meet-grid[data-count="3"],
+.bc-meet-grid[data-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.bc-meet-grid[data-count="5"],
+.bc-meet-grid[data-count="6"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+}
+
+.bc-meet-grid[data-count="7"],
+.bc-meet-grid[data-count="8"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+}
+
+@media (min-width: 720px) {
+  .bc-meet-grid[data-count="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: 1fr;
+  }
+
+  .bc-meet-grid[data-count="5"],
+  .bc-meet-grid[data-count="6"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
+
+  .bc-meet-grid[data-count="7"],
+  .bc-meet-grid[data-count="8"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.bc-meet-tile {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 140px;
+  border-radius: 16px;
+  background: linear-gradient(145deg, #16221d, #0f1714);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bc-meet-tile video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #090d0b;
+}
+
+.bc-meet-tile video.is-mirrored {
+  transform: scaleX(-1);
+}
+
+.bc-meet-avatar {
+  width: 78px;
+  height: 78px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #059669, #065f46);
+  color: #ffffff;
+  font-size: 28px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  letter-spacing: 0.02em;
+  box-shadow: 0 12px 30px rgba(5, 150, 105, 0.3);
+}
+
+.bc-meet-tile-label {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  max-width: calc(100% - 20px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(9, 14, 12, 0.72);
+  backdrop-filter: blur(8px);
+  color: #f4f7f5;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bc-meet-muted-dot {
+  display: inline-flex;
+  align-items: center;
+  color: #f87171;
+  flex: none;
+}
+
+.bc-meet-muted-dot svg {
+  width: 14px;
+  height: 14px;
+}
+
+.bc-meet-dock {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 10px max(14px, env(safe-area-inset-bottom));
+  background: rgba(12, 18, 16, 0.96);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  flex-wrap: nowrap;
+}
+
+.bc-meet-ctrl {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.1);
+  color: #f4f7f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.bc-meet-ctrl:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.bc-meet-ctrl:active {
+  transform: scale(0.95);
+}
+
+.bc-meet-ctrl.is-off {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.bc-meet-ctrl.is-active {
+  background: #059669;
+  border-color: #34d399;
+  color: #ffffff;
+}
+
+.bc-meet-ctrl.is-leave {
+  width: 52px;
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.bc-meet-ctrl.is-leave:hover {
+  background: #b91c1c;
+}
+
+@media (min-width: 440px) {
+  .bc-meet-dock {
+    gap: 12px;
+    padding: 12px 14px max(14px, env(safe-area-inset-bottom));
+  }
+
+  .bc-meet-ctrl {
+    width: 48px;
+    height: 48px;
+  }
+
+  .bc-meet-ctrl.is-leave {
+    width: 58px;
+  }
+}
+
+.bc-meet-share-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  background: rgba(5, 10, 8, 0.72);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.bc-meet-share-sheet[hidden] {
+  display: none !important;
+}
+
+.bc-meet-share-card {
+  width: 100%;
+  max-width: 400px;
+  background: #141f1a;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: #f3f7f5;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.48);
+}
+
+.bc-meet-share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bc-meet-share-head b {
+  font-size: 15px;
+}
+
+.bc-meet-share-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #b7c6be;
+}
+
+.bc-meet-share-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bc-meet-share-opt {
+  text-align: left;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0d1411;
+  color: #f3f7f5;
+  border-radius: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: inherit;
+}
+
+.bc-meet-share-opt:hover {
+  border-color: #10b981;
+  background: #12231c;
+}
+
+.bc-meet-share-opt b {
+  font-size: 13.5px;
+  color: #6ee7b7;
+}
+
+.bc-meet-share-opt span {
+  font-size: 12px;
+  color: #a7b7af;
+}
+
+.bc-meet-board-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  background: #0f1714;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  gap: 8px;
+}
+
+.bc-meet-board-wrap[hidden] {
+  display: none !important;
+}
+
+.bc-meet-board-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bc-meet-board-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #d1fae5;
+}
+
+.bc-meet-board-colors {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bc-meet-color-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.bc-meet-color-dot.is-selected {
+  border-color: #10b981;
+  box-shadow: 0 0 0 2px #0f1714, 0 0 0 4px #ffffff;
+}
+
+.bc-meet-board-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bc-meet-board-btn {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #1b2822;
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.bc-meet-board-btn.is-stop {
+  background: #dc2626;
+  border-color: #ef4444;
+}
+
+.bc-meet-board-canvas {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0f1714;
+  touch-action: none;
+  cursor: crosshair;
+  object-fit: contain;
+}
+
+.bc-meet-chat-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #10b981;
+  color: #052e16;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bc-meet-chat-badge[hidden] {
+  display: none !important;
+}
+
+.bc-meet-chat {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #121a16;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.bc-meet-chat[hidden] {
+  display: none !important;
+}
+
+@media (min-width: 640px) {
+  .bc-meet-chat {
+    position: relative;
+    inset: auto;
+    width: 320px;
+    max-width: 40vw;
+    flex: none;
+  }
+}
+
+.bc-meet-chat-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 14px;
+  color: #ffffff;
+}
+
+.bc-meet-chat-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bc-meet-chat-empty {
+  margin: auto 0;
+  text-align: center;
+  font-size: 13px;
+  color: #8fa198;
+  padding: 20px 10px;
+}
+
+.bc-meet-msg {
+  background: rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+  padding: 8px 10px;
+  align-self: flex-start;
+  max-width: 88%;
+}
+
+.bc-meet-msg.is-me {
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  align-self: flex-end;
+}
+
+.bc-meet-msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #9db0a6;
+  margin-bottom: 3px;
+}
+
+.bc-meet-msg-meta b {
+  color: #e5eee9;
+}
+
+.bc-meet-msg-text {
+  font-size: 13px;
+  line-height: 1.4;
+  color: #f4f7f5;
+  word-break: break-word;
+}
+
+.bc-meet-chat-form {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0e1512;
+}
+
+.bc-meet-chat-form input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #141d19;
+  color: #ffffff;
+  font-size: 14px;
+  padding: 0 12px;
+  outline: none;
+}
+
+.bc-meet-chat-form input:focus {
+  border-color: #10b981;
+}
+
+.bc-meet-chat-form .btn {
+  min-height: 40px;
+  padding: 0 14px;
+  flex: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

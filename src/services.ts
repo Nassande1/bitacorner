@@ -2885,7 +2885,7 @@ export async function createLiveStream(
     : 'General';
   const cleanUrl = (input.streamUrl ?? '').trim().slice(0, LIVE_STREAM_URL_MAX);
   if (cleanUrl && !isValidLiveStreamHttpsUrl(cleanUrl)) {
-    throw new Error('Stream link must start with https:// (e.g. YouTube Live, Meet, or Zoom)');
+    throw new Error('Only built-in Bitacorner video room links are supported (no Zoom, Google Meet, Jitsi, or external links).');
   }
   const cleanStarts = (input.startsAtIso ?? '').trim().slice(0, 40);
 
@@ -2934,7 +2934,7 @@ export async function updateLiveStream(
   if (typeof patch.streamUrl === 'string') {
     const cleanUrl = patch.streamUrl.trim().slice(0, LIVE_STREAM_URL_MAX);
     if (cleanUrl && !isValidLiveStreamHttpsUrl(cleanUrl)) {
-      throw new Error('Stream link must start with https://');
+      throw new Error('Only built-in Bitacorner video room links are supported (no Zoom, Google Meet, Jitsi, or external links).');
     }
     payload.streamUrl = cleanUrl;
   }

@@ -11,7 +11,6 @@ import {
   createDoc,
   createDriveTextFile,
   createForm,
-  createMeetSpace,
   createPresentation,
   createSpreadsheet,
   createTask,
@@ -53,7 +52,6 @@ import {
   type WorkspaceEmailSummary,
   type WorkspaceFormDetails,
   type WorkspaceFormResponseItem,
-  type WorkspaceMeetSpace,
   type WorkspacePresentationSummary,
   type WorkspaceSpreadsheetDetails,
   type WorkspaceTaskItem,
@@ -117,7 +115,6 @@ let selectedSlideId = '';
 let selectedFormId = '';
 let selectedCourseId = '';
 let selectedChatSpaceName = '';
-let lastCreatedMeet: WorkspaceMeetSpace | null = null;
 
 export function setActiveWorkspaceTab(tab: WorkspaceServiceTab): void {
   activeServiceTab = tab;
@@ -912,41 +909,20 @@ async function renderActiveServiceContent(
     case 'Meet': {
       bodyEl.innerHTML = `
         <div class="ws-card">
-          <div style="font-weight:750;font-size:13px;margin-bottom:6px">Instant Google Meet Room</div>
-          <p class="subnote" style="margin-top:0">Create a dedicated Google Meet video space to share with Bitacorner members, or generate a no-sign-in link right away.</p>
+          <div style="font-weight:750;font-size:13px;margin-bottom:6px">Built-in Bitacorner Video Room</div>
+          <p class="subnote" style="margin-top:0">Host video, audio, screen sharing, and chat directly inside Bitacorner. External meeting links (Zoom, Google Meet, Jitsi) are not used.</p>
           <div style="display:flex;flex-wrap:wrap;gap:8px">
-            <button type="button" class="btn primary" id="ws-meet-create-btn">Create Google Meet Space</button>
             ${
               ctx.onOpenInstantMeeting
-                ? `<button type="button" class="btn" id="ws-meet-instant-btn">Instant Link (No Sign-In)</button>`
-                : ''
+                ? `<button type="button" class="btn primary" id="ws-meet-instant-btn">Start Built-in Meeting Room</button>`
+                : `<p class="subnote" style="margin:0">Open Messages or Live to start a Bitacorner meeting room.</p>`
             }
           </div>
-          ${
-            lastCreatedMeet
-              ? `<div style="margin-top:12px;background:#f4fbf8;border:1px solid #cdebe0;border-radius:10px;padding:11px;font-size:12px">
-                   <div><b>Meeting Link:</b> <a href="${esc(lastCreatedMeet.meetingUri)}" target="_blank" rel="noopener noreferrer" style="color:#0a7e57;font-weight:750">${esc(lastCreatedMeet.meetingUri)}</a></div>
-                   ${lastCreatedMeet.meetingCode ? `<div style="margin-top:4px">Code: <b>${esc(lastCreatedMeet.meetingCode)}</b></div>` : ''}
-                 </div>`
-              : ''
-          }
         </div>
       `;
 
       document.getElementById('ws-meet-instant-btn')?.addEventListener('click', () => {
         ctx.onOpenInstantMeeting?.();
-      });
-      document.getElementById('ws-meet-create-btn')?.addEventListener('click', () => {
-        ctx.confirmAction({
-          title: 'Create Google Meet Space?',
-          message: 'Create a new Google Meet conference space under your Google account?',
-          confirmLabel: 'Create Meet Room',
-          onConfirm: async () => {
-            lastCreatedMeet = await createMeetSpace();
-            ctx.toast('Google Meet room ready');
-            await renderWorkspaceHub(ctx);
-          },
-        });
       });
       return;
     }
