@@ -194,22 +194,39 @@
       </section>
 
       <section class="landing-section" id="landing-try" aria-labelledby="landing-try-title">
-        <div class="landing-section-head">
-          <h2 id="landing-try-title">Try how Bitacorner feels</h2>
-          <p>Sketch on the whiteboard, generate a real private meeting link, browse feature chapters, or preview the composer right here.</p>
+        <div class="landing-section-head landing-try-head">
+          <div>
+            <h2 id="landing-try-title">Try how Bitacorner feels</h2>
+            <p id="landing-try-subtitle">Sketch on the whiteboard, generate a real private meeting link, spin a meetup spark, or preview the composer right here.</p>
+          </div>
+          <div class="stage-head-controls">
+            <div class="stage-lang-switch" role="group" aria-label="Language switch">
+              <button type="button" class="stage-lang-btn is-active" data-landing-lang="en" aria-pressed="true">English</button>
+              <button type="button" class="stage-lang-btn" data-landing-lang="lg" aria-pressed="false">Luganda</button>
+            </div>
+            <button type="button" class="stage-sound-btn" id="stage-sound-toggle" aria-pressed="true" title="Toggle subtle UI sounds">Sound On</button>
+          </div>
         </div>
         <div class="landing-stage" id="landing-stage">
           <div class="stage-tablist" role="tablist" aria-label="Interactive feature previews">
             <button type="button" class="stage-tab is-active" role="tab" aria-selected="true" data-stage-tab="whiteboard">Whiteboard</button>
+            <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="sparks">Sparks</button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="link">Meeting Link</button>
-            <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="story">Video Story</button>
             <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="chat">Direct Chat</button>
           </div>
 
           <div class="stage-panel is-active" role="tabpanel" data-stage-panel="whiteboard">
-            <div class="stage-board-wrap">
+            <div class="stage-template-row" role="group" aria-label="Whiteboard templates">
+              <span class="stage-template-label" id="stage-template-label">Template</span>
+              <button type="button" class="stage-template-btn is-active" data-board-template="blank" aria-pressed="true">Blank</button>
+              <button type="button" class="stage-template-btn" data-board-template="mindmap" aria-pressed="false">Mind Map</button>
+              <button type="button" class="stage-template-btn" data-board-template="weekly" aria-pressed="false">Weekly Plan</button>
+              <button type="button" class="stage-template-btn" data-board-template="grid" aria-pressed="false">Sketch Grid</button>
+            </div>
+            <div class="stage-board-wrap" id="stage-board-wrap">
               <canvas id="stage-whiteboard-canvas" class="stage-whiteboard-canvas" aria-label="Interactive drawing whiteboard"></canvas>
               <div class="stage-board-hint" id="stage-board-hint">Draw with your finger, mouse, or stylus</div>
+              <div class="stage-reaction-layer" id="stage-board-reactions" aria-hidden="true"></div>
             </div>
             <div class="stage-toolbar">
               <div class="stage-swatches" role="group" aria-label="Ink colors">
@@ -217,6 +234,11 @@
                 <button type="button" class="stage-swatch" data-ink-color="#0f172a" data-ink-size="4" aria-label="Dark ink" aria-pressed="false" style="--swatch:#0f172a"></button>
                 <button type="button" class="stage-swatch" data-ink-color="#2563eb" data-ink-size="4" aria-label="Blue ink" aria-pressed="false" style="--swatch:#2563eb"></button>
                 <button type="button" class="stage-swatch" data-ink-color="#d97706" data-ink-size="5" aria-label="Amber marker" aria-pressed="false" style="--swatch:#d97706"></button>
+                <div class="stage-react-group" role="group" aria-label="Send reaction">
+                  <button type="button" class="stage-react-btn" data-react="👏" data-react-target="board" aria-label="Clap reaction">👏</button>
+                  <button type="button" class="stage-react-btn" data-react="💡" data-react-target="board" aria-label="Idea reaction">💡</button>
+                  <button type="button" class="stage-react-btn" data-react="🔥" data-react-target="board" aria-label="Fire reaction">🔥</button>
+                </div>
               </div>
               <div class="stage-toolbar-actions">
                 <button type="button" class="btn" id="stage-board-undo">Undo</button>
@@ -226,12 +248,36 @@
             </div>
           </div>
 
+          <div class="stage-panel" role="tabpanel" data-stage-panel="sparks" hidden>
+            <div class="stage-story-frame" id="stage-spark-frame">
+              <img id="stage-story-img" src="/src/assets/images/spark_kampala_meetup_1797974241449.jpg" alt="Creators seated together at a sunlit Kampala courtyard meetup" referrerpolicy="no-referrer">
+              <div class="stage-reaction-layer" id="stage-spark-reactions" aria-hidden="true"></div>
+              <div class="stage-story-scrim">
+                <div class="stage-story-meta" id="stage-story-counter">01 / 03</div>
+                <h3 id="stage-story-title">Kampala Courtyard Meetup</h3>
+                <p id="stage-story-caption">Bring local designers, founders, and makers together over coffee — pin the spot on Google Maps and share a live Bitacorner room link.</p>
+              </div>
+            </div>
+            <div class="stage-toolbar">
+              <div class="stage-story-nav" role="group" aria-label="Meetup sparks">
+                <button type="button" class="stage-chapter is-active" data-story-index="0" aria-pressed="true">Courtyard Meetup</button>
+                <button type="button" class="stage-chapter" data-story-index="1" aria-pressed="false">Studio Jam</button>
+                <button type="button" class="stage-chapter" data-story-index="2" aria-pressed="false">Design Sprint</button>
+              </div>
+              <div class="stage-toolbar-actions">
+                <button type="button" class="btn" id="stage-spark-surprise">Surprise Me</button>
+                <button type="button" class="btn" id="stage-story-next" aria-label="Next spark">Next</button>
+                <button type="button" class="btn primary" id="stage-spark-open-room">Open Room for This</button>
+              </div>
+            </div>
+          </div>
+
           <div class="stage-panel" role="tabpanel" data-stage-panel="link" hidden>
             <div class="stage-link-grid">
               <div>
-                <label class="stage-label" for="stage-link-title">Meeting title</label>
-                <input id="stage-link-title" class="stage-input" type="text" maxlength="60" value="Design Meetup" placeholder="Enter a room title">
-                <p class="stage-note">Generates a native Bitacorner video room link with guest access and in-app chat — no external meeting apps required.</p>
+                <label class="stage-label" id="stage-link-label" for="stage-link-title">Meeting title</label>
+                <input id="stage-link-title" class="stage-input" type="text" maxlength="60" value="Kampala Design Meetup" placeholder="Enter a room title">
+                <p class="stage-note" id="stage-link-note">Generates a native Bitacorner video room link with guest access and in-app chat — no external meeting apps required.</p>
                 <div class="stage-toolbar-actions">
                   <button type="button" class="btn" id="stage-link-regen">New Code</button>
                   <button type="button" class="btn" id="stage-link-copy">Copy Link</button>
@@ -239,32 +285,9 @@
                 </div>
               </div>
               <div class="stage-link-preview">
-                <div class="bento-num">Live room address</div>
+                <div class="bento-num" id="stage-link-address-label">Live room address</div>
                 <code id="stage-link-output" class="stage-link-code"></code>
-                <span class="stage-note">Share this link with friends to join directly inside Bitacorner.</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="stage-panel" role="tabpanel" data-stage-panel="story" hidden>
-            <div class="stage-story-frame">
-              <img id="stage-story-img" src="/src/assets/images/bento_live_meetup_1797530508461.jpg" alt="Creators discussing work together at a wooden table" referrerpolicy="no-referrer">
-              <div class="stage-story-scrim">
-                <div class="stage-story-meta" id="stage-story-counter">01 / 03</div>
-                <h3 id="stage-story-title">Discover specialists ready to talk</h3>
-                <p id="stage-story-caption">Filter by primary category, inspect availability, and move straight into a real conversation without leaving Bitacorner.</p>
-              </div>
-            </div>
-            <div class="stage-toolbar">
-              <div class="stage-story-nav" role="group" aria-label="Story chapters">
-                <button type="button" class="stage-chapter is-active" data-story-index="0" aria-pressed="true">Discovery</button>
-                <button type="button" class="stage-chapter" data-story-index="1" aria-pressed="false">Video Timeline</button>
-                <button type="button" class="stage-chapter" data-story-index="2" aria-pressed="false">Video Rooms</button>
-              </div>
-              <div class="stage-toolbar-actions">
-                <button type="button" class="btn" id="stage-story-prev" aria-label="Previous chapter">Previous</button>
-                <button type="button" class="btn" id="stage-story-next" aria-label="Next chapter">Next</button>
-                <button type="button" class="btn primary" id="stage-story-explore">Explore Preview</button>
+                <span class="stage-note" id="stage-link-share-note">Share this link with friends to join directly inside Bitacorner.</span>
               </div>
             </div>
           </div>
@@ -272,7 +295,7 @@
           <div class="stage-panel" role="tabpanel" data-stage-panel="chat" hidden>
             <div class="stage-chat-box">
               <div class="stage-chat-list" id="stage-chat-list" aria-live="polite">
-                <div class="stage-chat-empty">Type a message or pick a starter below to preview the composer.</div>
+                <div class="stage-chat-empty" id="stage-chat-empty">Type a message or pick a starter below to preview the composer.</div>
               </div>
               <div class="stage-chat-starters">
                 <button type="button" class="stage-starter" data-chat-prompt="Are you free for a quick Bitacorner video room?">Quick room invite</button>
@@ -281,10 +304,10 @@
               </div>
               <form class="stage-chat-form" id="stage-chat-form">
                 <input id="stage-chat-input" class="stage-input" type="text" maxlength="280" placeholder="Write a preview message…" autocomplete="off">
-                <button type="submit" class="btn primary">Send</button>
+                <button type="submit" class="btn primary" id="stage-chat-send">Send</button>
               </form>
               <div class="stage-toolbar">
-                <span class="stage-note">Local preview — messages stay on this device until you sign in.</span>
+                <span class="stage-note" id="stage-chat-note">Local preview — messages stay on this device until you sign in.</span>
                 <div class="stage-toolbar-actions">
                   <button type="button" class="btn" id="stage-chat-clear">Clear</button>
                   <button type="button" class="btn primary" id="stage-chat-signin">Sign in to Chat Live</button>
