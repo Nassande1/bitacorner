@@ -70,6 +70,7 @@ import {
 import { MeetingRoomManager } from './meetingRoom';
 import { initLandingInteractive } from './landingInteractive';
 import { initAppDelight } from './appDelight';
+import { initSkillCreator } from './skillCreator';
 import {
   initAppearance,
   loadAppearance,
@@ -2044,11 +2045,15 @@ function renderTopbar(titleOverride?: string): void {
       </button>
     </div>
     <div class="top-actions" style="align-items:center">
+      <button type="button" class="topbar-skill-btn" id="topbar-skill-creator" data-open-skill-creator aria-label="Open Skill Creator" title="Skill Creator">
+        <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/></svg>
+        <span class="topbar-skill-label">Skill Creator</span>
+      </button>
       ${
         showInstallBtn
-          ? `<button type="button" class="pwa-install-btn" id="topbar-pwa-install" aria-label="Install app">
+          ? `<button type="button" class="pwa-install-btn" id="topbar-pwa-install" aria-label="Install app" title="Install app">
                <svg class="gi" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 16v1a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-               Install
+               <span class="pwa-install-label">Install</span>
              </button>`
           : ''
       }
@@ -3653,6 +3658,7 @@ function renderSearch(queryText = ''): void {
       <div class="mobile-corner-bar" aria-label="Interactive tools">
         <button type="button" class="btn" data-open-corner-sketch>Quick Sketch Pad</button>
         <button type="button" class="btn" data-surprise-spark-room>Meetup Spark</button>
+        <button type="button" class="btn mobile-corner-primary" data-open-skill-creator>Skill Creator</button>
       </div>`;
 
     if (!currentUser) {
@@ -8994,7 +9000,21 @@ function renderWallet(which: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw
     </div>
     <section aria-labelledby="wallet-payment-options-title" style="margin-top:18px">
       <div class="section-head"><h2 id="wallet-payment-options-title">Payment options</h2></div>
-      <button class="btn" id="wallet-mobile-money" type="button" disabled aria-disabled="true" title="Not connected" style="margin-bottom:12px">Mobile Money</button>
+      <button class="btn" id="wallet-mobile-money" type="button" aria-expanded="false" aria-controls="wallet-mobile-panel" style="margin-bottom:12px">Mobile Money</button>
+      <section id="wallet-mobile-panel" hidden aria-labelledby="wallet-mobile-title" style="margin:0 0 18px;display:none">
+        <div class="ws-card" style="padding:16px">
+          <h3 id="wallet-mobile-title" style="margin:0 0 8px">Mobile Money</h3>
+          <p class="subnote" role="status">Layout only. Not connected: payments, transfers and support are unavailable. Do not enter a PIN, password or one-time code.</p>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;margin-top:14px">
+            <article class="ws-card" style="padding:14px"><h4>Pay Bitacorner</h4><p class="subnote">Add money or make a payment when an approved provider is connected.</p><button class="btn" type="button" disabled>Unavailable</button></article>
+            <article class="ws-card" style="padding:14px"><h4>Withdraw</h4><p class="subnote">Receive an eligible payout to Mobile Money when available.</p><button class="btn" type="button" disabled>Unavailable</button></article>
+            <article class="ws-card" style="padding:14px"><h4>Send to a user</h4><p class="subnote">Transfers depend on provider approval and supported countries.</p><button class="btn" type="button" disabled>Unavailable</button></article>
+            <article class="ws-card" style="padding:14px"><h4>Mobile Money details</h4><p class="subnote">Network and number selection will be available if supported.</p><fieldset disabled style="border:0;padding:0;margin:0"><label>Network <select aria-label="Mobile Money network"><option>Not connected</option></select></label><br><label>Phone number <input type="tel" placeholder="Unavailable" autocomplete="off"></label></fieldset></article>
+            <article class="ws-card" style="padding:14px"><h4>History and fees</h4><p class="subnote">No records are loaded. Fees and transaction status are not available.</p></article>
+            <article class="ws-card" style="padding:14px"><h4>Help from admin</h4><p class="subnote">Support is not connected on this screen yet.</p><button class="btn" type="button" disabled>Contact admin unavailable</button></article>
+          </div>
+        </div>
+      </section>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px">
         <article class="ws-card" style="padding:16px">
           <h3 style="margin:0 0 8px">Collections</h3>
@@ -9020,6 +9040,15 @@ function renderWallet(which: 'Transactions' | 'Pending' | 'Earnings' | 'Withdraw
     </div>
     <p class="subnote" style="margin-top:14px">Do not enter card numbers, PINs, passwords or one-time codes here. No payment details are requested or stored by this screen.</p>`;
 
+  document.getElementById('wallet-mobile-money')?.addEventListener('click', () => {
+    const button = document.getElementById('wallet-mobile-money');
+    const panel = document.getElementById('wallet-mobile-panel');
+    if (!button || !panel) return;
+    const expanded = button.getAttribute('aria-expanded') === 'true';
+    button.setAttribute('aria-expanded', String(!expanded));
+    panel.hidden = expanded;
+    panel.style.display = expanded ? 'none' : 'block';
+  });
   document.getElementById('wallet-tab-tx')?.addEventListener('click', () => renderWallet('Transactions'));
   document.getElementById('wallet-tab-pending')?.addEventListener('click', () => renderWallet('Pending'));
   document.getElementById('wallet-earnings')?.addEventListener('click', () => renderWallet('Earnings'));
@@ -11010,6 +11039,12 @@ initAppDelight({
   onToast: (message) => toast(message),
 });
 initAppearance();
+initSkillCreator({
+  onOpenRoom: (roomId, title) => {
+    void meetingRoomManager.open(roomId, { title });
+  },
+  onToast: (message) => toast(message),
+});
 document.getElementById('aside-instant-meet-btn')?.addEventListener('click', () => {
   openInstantMeetingModal();
 });
