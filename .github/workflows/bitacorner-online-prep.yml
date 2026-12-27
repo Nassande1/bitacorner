@@ -42,13 +42,13 @@ jobs:
           const config = JSON.parse(fs.readFileSync('firebase-applet-config.json', 'utf8'));
           const firebaseSource = fs.readFileSync('src/firebase.ts', 'utf8');
 
-          if (!/import\\s+firebaseConfig\\s+from\\s+['"]\\.\\.\\/firebase-applet-config\\.json['"]/.test(firebaseSource)) {
+          if (!firebaseSource.includes("import firebaseConfig from '../firebase-applet-config.json'")) {
             throw new Error('src/firebase.ts does not import firebase-applet-config.json.');
           }
-          if (!/initializeApp\\(firebaseConfig\\)/.test(firebaseSource)) {
+          if (!firebaseSource.includes('initializeApp(firebaseConfig)')) {
             throw new Error('Firebase app is not initialized from the validated public config.');
           }
-          if (!/getFirestore\\(app,\\s*firebaseConfig\\.firestoreDatabaseId\\)/.test(firebaseSource)) {
+          if (!firebaseSource.includes('getFirestore(app, firebaseConfig.firestoreDatabaseId)')) {
             throw new Error('Firestore is not initialized with the validated config database ID.');
           }
 
@@ -59,13 +59,13 @@ jobs:
             for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
               const item = path.join(dir, entry.name);
               if (entry.isDirectory()) walk(item);
-              else if (/\\.(?:js|mjs|html|css|json|webmanifest)$/i.test(item)) files.push(item);
+              else if (/\.(?:js|mjs|html|css|json|webmanifest)$/i.test(item)) files.push(item);
             }
           }
           walk(root);
           if (!files.length) throw new Error('No bundled runtime files found.');
           const containsTarget = files.some(file => fs.readFileSync(file, 'utf8').includes(config.projectId));
-          if (!containsTarget) throw new Error(`Validated Firebase project ${config.projectId} is absent from bundled runtime.`);
+          if (!containsTarget) throw new Error('Validated Firebase project ' + config.projectId + ' is absent from bundled runtime.');
 
-          console.log(`Verified Firebase initialization and built runtime target: ${config.projectId}.`);
+          console.log('Verified Firebase initialization and built runtime target: ' + config.projectId + '.');
           NODE
