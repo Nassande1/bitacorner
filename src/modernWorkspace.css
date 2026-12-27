@@ -1,0 +1,195 @@
+/* Bitacorner Modern Community Workspace
+   Additive visual refresh: keeps existing routes, Firebase flows and controls intact. */
+
+:root {
+  --workspace-radius: 18px;
+  --workspace-radius-sm: 12px;
+  --workspace-border: color-mix(in srgb, var(--line) 88%, transparent);
+  --workspace-shadow: 0 18px 44px rgba(13, 35, 25, .055);
+}
+
+body {
+  background:
+    radial-gradient(ellipse at 12% 0%, rgba(16, 185, 129, .055), transparent 34rem),
+    var(--bg);
+}
+
+.app {
+  isolation: isolate;
+}
+
+.app-main-col {
+  background: var(--surface);
+}
+
+.topbar {
+  border-bottom-color: var(--workspace-border);
+  box-shadow: 0 4px 18px rgba(13, 35, 25, .025);
+}
+
+.brand {
+  letter-spacing: -.045em;
+}
+
+.brandmark {
+  border-radius: 10px;
+  box-shadow: 0 5px 12px rgba(16, 185, 129, .2);
+}
+
+.searchwrap {
+  padding-top: 16px;
+}
+
+.search {
+  border-radius: 14px;
+  min-height: 46px;
+  transition: transform .18s var(--ease-out), border-color .18s var(--ease-out), box-shadow .18s var(--ease-out);
+}
+
+.search:focus-within {
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, .09);
+}
+
+.content {
+  padding-top: 14px;
+  padding-bottom: 34px;
+}
+
+.bottom {
+  box-shadow: 0 -8px 28px rgba(13, 35, 25, .045);
+  border-top-color: var(--workspace-border);
+}
+
+.tab {
+  letter-spacing: -.01em;
+}
+
+.tab.active .tab-icon {
+  background: color-mix(in srgb, var(--emerald) 13%, var(--surface));
+}
+
+.aside-card {
+  border-radius: var(--workspace-radius);
+  box-shadow: var(--workspace-shadow);
+  border-color: var(--workspace-border);
+}
+
+.aside-card h3 {
+  letter-spacing: -.025em;
+}
+
+button,
+[role="button"],
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:not(:disabled) {
+  transition: transform .16s var(--ease-out), box-shadow .16s var(--ease-out), background-color .16s var(--ease-out), border-color .16s var(--ease-out);
+}
+
+button:active:not(:disabled) {
+  transform: scale(.985);
+}
+
+input,
+select,
+textarea {
+  accent-color: var(--emerald);
+}
+
+:where(.content) :where(article, .card, .panel, .section-card, .empty-state, .profile-card, .post-card, .chat-panel) {
+  border-color: var(--workspace-border);
+  border-radius: var(--workspace-radius);
+}
+
+:where(.content) :where(.card, .panel, .section-card, .profile-card, .post-card, .chat-panel) {
+  box-shadow: 0 8px 26px rgba(13, 35, 25, .035);
+}
+
+:where(.content) :where(h1, h2, h3) {
+  letter-spacing: -.035em;
+}
+
+:where(.content) :where(button, .btn, input, select, textarea) {
+  border-radius: 11px;
+}
+
+:where(.content) :where(img, video) {
+  border-radius: 14px;
+}
+
+@media (min-width: 960px) {
+  .app {
+    max-width: 1440px;
+    grid-template-columns: 244px minmax(0, 1fr);
+    gap: 22px;
+    padding-inline: 22px;
+  }
+
+  .bottom {
+    border-radius: 22px;
+    box-shadow: var(--workspace-shadow);
+  }
+
+  .app-main-col {
+    border-radius: 22px;
+    border-color: var(--workspace-border);
+    box-shadow: var(--workspace-shadow);
+  }
+
+  .tab {
+    min-height: 48px;
+    padding-inline: 14px;
+  }
+
+  .tab.active {
+    box-shadow: inset 3px 0 0 var(--emerald);
+  }
+}
+
+@media (min-width: 1220px) {
+  .app {
+    grid-template-columns: 244px minmax(0, 1fr) 300px;
+    gap: 22px;
+  }
+
+  .desktop-aside {
+    gap: 18px;
+  }
+}
+
+@media (max-width: 959px) {
+  .app {
+    background: var(--surface);
+  }
+
+  .content {
+    padding-inline: 16px;
+  }
+
+  .searchwrap {
+    padding-inline: 16px;
+  }
+
+  .bottom {
+    padding-inline: 8px;
+    box-shadow: 0 -10px 30px rgba(13, 35, 25, .07);
+  }
+
+  .tab-icon {
+    width: 44px;
+    height: 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
