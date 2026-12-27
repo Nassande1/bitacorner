@@ -500,3 +500,411 @@ textarea {
     padding: 20px 14px;
   }
 }
+
+
+/* ==========================================================================
+   DIRECTION 01 — MODERN COMMUNITY WORKSPACE
+   A stronger, cohesive visual system for the existing app shell.
+   No markup or Firebase behavior is changed by this stylesheet.
+   ========================================================================== */
+
+:root {
+  --workspace-ink: #14271f;
+  --workspace-muted: #66766e;
+  --workspace-green: #087f5b;
+  --workspace-green-strong: #066447;
+  --workspace-green-soft: #e8f6ef;
+  --workspace-canvas: #f4f7f5;
+  --workspace-card: #ffffff;
+  --workspace-line: #e3ebe6;
+  --workspace-elevation: 0 12px 34px rgba(17, 48, 34, .065);
+}
+
+html:not([data-theme='dark']) body {
+  background: var(--workspace-canvas);
+  color: var(--workspace-ink);
+}
+
+.app {
+  background: transparent;
+}
+
+.app-main-col {
+  min-height: 100vh;
+  background: var(--workspace-card);
+  border: 1px solid var(--workspace-line);
+  box-shadow: 0 10px 40px rgba(17, 48, 34, .045);
+}
+
+.topbar {
+  min-height: 68px;
+  padding-inline: clamp(16px, 2.4vw, 30px);
+  background: rgba(255, 255, 255, .92);
+  border-bottom: 1px solid var(--workspace-line);
+}
+
+.brand {
+  font-size: 20px;
+  font-weight: 850;
+  color: var(--workspace-ink);
+}
+
+.brandmark {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #0a9469, #056448);
+  box-shadow: 0 7px 16px rgba(8, 127, 91, .2);
+}
+
+.searchwrap {
+  padding: 18px clamp(16px, 2.4vw, 30px) 8px;
+}
+
+.search {
+  min-height: 48px;
+  border: 1px solid var(--workspace-line);
+  background: #f8fbf9;
+  border-radius: 15px;
+}
+
+.content {
+  padding: 18px clamp(16px, 2.4vw, 30px) 40px;
+}
+
+.content :where(h1, h2, h3) {
+  color: var(--workspace-ink);
+}
+
+.content :where(p, .muted, .subtle) {
+  color: var(--workspace-muted);
+}
+
+.content :where(.post-composer-card, .post-card, .meetup-card, .live-stream-card,
+.request-card, .profile-hero-card, .chat-thread-shell, .chat-row-card,
+.member, .announcement-card, .wallet-hero-card, .ws-card) {
+  border: 1px solid var(--workspace-line);
+  border-radius: 20px;
+  box-shadow: var(--workspace-elevation);
+}
+
+.content :where(.post-composer-card, .post-card, .meetup-card, .live-stream-card,
+.request-card, .profile-hero-card, .chat-thread-shell, .chat-row-card,
+.member, .announcement-card, .ws-card) {
+  background: var(--workspace-card);
+}
+
+.content :where(.btn.primary, button.primary, .primary) {
+  background: linear-gradient(135deg, #0a9469, #067451);
+  border-color: #087f5b;
+  color: #fff;
+  box-shadow: 0 5px 14px rgba(8, 127, 91, .16);
+}
+
+.content :where(.btn.primary, button.primary, .primary):hover {
+  background: #066447;
+  box-shadow: 0 8px 20px rgba(8, 127, 91, .22);
+}
+
+.content :where(input, select, textarea) {
+  min-height: 42px;
+  border-color: var(--workspace-line);
+  border-radius: 12px;
+  background: #fbfdfc;
+}
+
+.content :where(input, select, textarea):focus {
+  border-color: #15966c;
+  outline: 3px solid rgba(16, 185, 129, .12);
+}
+
+.section-head {
+  margin: 14px 0 20px;
+  align-items: center;
+}
+
+.section-head :where(h1, h2) {
+  font-size: clamp(22px, 3vw, 30px);
+  font-weight: 820;
+}
+
+.post-composer-card {
+  padding: 18px;
+  background: linear-gradient(135deg, #fff, #f5fbf7);
+}
+
+.post-card {
+  padding: clamp(14px, 2vw, 22px);
+  margin-bottom: 18px;
+}
+
+.post-card:hover,
+.member:hover,
+.chat-row-card:hover {
+  border-color: #b7d9c8;
+  box-shadow: 0 16px 38px rgba(17, 48, 34, .095);
+  transform: translateY(-2px);
+}
+
+.post-actions-bar {
+  padding-top: 10px;
+  margin-top: 12px;
+  border-top: 1px solid #edf2ee;
+}
+
+.post-action-btn {
+  min-height: 42px;
+  color: #52665b;
+  font-weight: 650;
+}
+
+.profile-cover {
+  min-height: 138px;
+  background:
+    radial-gradient(circle at 80% 15%, rgba(255,255,255,.28), transparent 8rem),
+    linear-gradient(120deg, #075b43 0%, #07845e 52%, #68c99b 100%);
+}
+
+.profile-hero-body {
+  padding: 0 22px 22px;
+}
+
+.profile-hero-avatar {
+  width: 104px;
+  height: 104px;
+  border-radius: 24px;
+}
+
+.profile-hero-name {
+  font-size: 25px;
+  font-weight: 820;
+}
+
+.profile-stats {
+  padding-top: 16px;
+  margin-top: 18px;
+  border-top-color: var(--workspace-line);
+}
+
+.members-grid {
+  gap: 18px;
+}
+
+.member {
+  padding: 18px;
+  transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
+}
+
+.member-actions {
+  padding-top: 16px;
+}
+
+.chat-thread-shell {
+  min-height: 420px;
+  overflow: hidden;
+}
+
+.chat-thread-header,
+.inbox-head {
+  background: #f8fbf9;
+  border-bottom-color: var(--workspace-line);
+}
+
+.chat-thread-header {
+  padding: 16px 18px;
+}
+
+.chat-row-card {
+  padding: 15px 16px;
+  border-radius: 16px;
+}
+
+.chat-compose-wrap {
+  padding: 12px 14px;
+  background: #fff;
+  border-top-color: var(--workspace-line);
+}
+
+.chat-compose {
+  min-height: 48px;
+  border-radius: 16px;
+  background: #f7faf8;
+  border-color: #e4ede7;
+}
+
+.empty {
+  border-color: #cbded2;
+  background: #f8fbf9;
+  border-radius: 18px;
+}
+
+.aside-card {
+  background: #fff;
+  border: 1px solid var(--workspace-line);
+  border-radius: 20px;
+  box-shadow: var(--workspace-elevation);
+}
+
+.bottom {
+  background: rgba(255, 255, 255, .96);
+  border-top-color: var(--workspace-line);
+  box-shadow: 0 -8px 30px rgba(17, 48, 34, .07);
+}
+
+.tab {
+  font-weight: 650;
+}
+
+.tab.active {
+  color: var(--workspace-green-strong);
+}
+
+.tab.active .tab-icon {
+  color: var(--workspace-green);
+  background: var(--workspace-green-soft);
+}
+
+:where(.topbar, .bottom, .content) :where(button, a, input, select, textarea, [role='button']):focus-visible {
+  outline: 3px solid rgba(8, 127, 91, .34);
+  outline-offset: 3px;
+}
+
+@media (min-width: 960px) {
+  body {
+    background:
+      radial-gradient(ellipse at 18% 0%, rgba(16, 185, 129, .08), transparent 32rem),
+      #f2f6f3;
+  }
+
+  .app {
+    max-width: 1500px;
+    grid-template-columns: 250px minmax(0, 1fr);
+    gap: 24px;
+    padding: 22px 24px;
+  }
+
+  .app-main-col {
+    min-height: calc(100vh - 44px);
+    border-radius: 24px;
+    overflow: clip;
+  }
+
+  .desktop-aside {
+    gap: 18px;
+    padding-top: 8px;
+  }
+
+  .sidebar-brand-slot {
+    padding: 12px 10px 20px;
+  }
+
+  .bottom {
+    border-radius: 0 0 24px 24px;
+  }
+
+  .content {
+    max-width: 1040px;
+    margin-inline: auto;
+  }
+}
+
+@media (min-width: 1220px) {
+  .app {
+    grid-template-columns: 250px minmax(0, 1fr) 292px;
+    gap: 24px;
+  }
+
+  .desktop-aside {
+    padding-top: 10px;
+  }
+}
+
+@media (max-width: 959px) {
+  .app {
+    background: #fff;
+    padding-bottom: calc(78px + env(safe-area-inset-bottom));
+  }
+
+  .app-main-col {
+    border: 0;
+    box-shadow: none;
+  }
+
+  .topbar {
+    min-height: 60px;
+    padding-inline: 16px;
+  }
+
+  .content {
+    padding: 14px 15px calc(34px + env(safe-area-inset-bottom));
+  }
+
+  .searchwrap {
+    padding: 14px 15px 6px;
+  }
+
+  .bottom {
+    height: calc(68px + env(safe-area-inset-bottom));
+    padding: 6px 5px max(7px, env(safe-area-inset-bottom));
+    border-radius: 18px 18px 0 0;
+  }
+
+  .tab {
+    min-height: 48px;
+    font-size: 10px;
+  }
+
+  .tab-icon {
+    width: 42px;
+    height: 27px;
+  }
+
+  .post-composer-card,
+  .post-card,
+  .profile-hero-card,
+  .chat-thread-shell {
+    border-radius: 17px;
+  }
+
+  .profile-cover {
+    min-height: 104px;
+  }
+
+  .profile-hero-body {
+    padding-inline: 16px;
+  }
+
+  .member {
+    padding: 15px;
+  }
+}
+
+@media (max-width: 360px) {
+  .brand {
+    font-size: 18px;
+  }
+
+  .bottom {
+    padding-inline: 2px;
+  }
+
+  .tab {
+    font-size: 9px;
+  }
+
+  .tab-icon {
+    width: 36px;
+  }
+
+  .content {
+    padding-inline: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .post-card:hover,
+  .member:hover,
+  .chat-row-card:hover {
+    transform: none;
+  }
+}
