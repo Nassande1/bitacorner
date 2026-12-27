@@ -19,18 +19,18 @@ test('resolveApiBaseUrl ignores malformed or JSON VITE_API_BASE_URL values', () 
     ''
   );
   assert.equal(
-    resolveApiBaseUrl('{ "firebase_application_id": "123" }', 'boss-betting-50105.web.app'),
+    resolveApiBaseUrl('{ "firebase_application_id": "123" }', 'bitacorner-f09a3-webapp.web.app'),
     'https://bitacorn.cfd'
   );
 });
 
 test('resolveApiBaseUrl defaults to live custom backend on Firebase Hosting static hosts', () => {
   assert.equal(
-    resolveApiBaseUrl('', 'boss-betting-50105.web.app'),
+    resolveApiBaseUrl('', 'bitacorner-f09a3-webapp.web.app'),
     'https://bitacorn.cfd'
   );
   assert.equal(
-    resolveApiBaseUrl('', 'boss-betting-50105.firebaseapp.com'),
+    resolveApiBaseUrl('', 'bitacorner-f09a3.firebaseapp.com'),
     'https://bitacorn.cfd'
   );
 });
