@@ -1,9 +1,10 @@
 {
   "firestore": {
-    "database": "ai-studio-bitacorneraistud-2af7e1dd-277a-4ca1-93ce-3f78380df54a",
+    "database": "(default)",
     "rules": "firestore.rules"
   },
   "hosting": {
+    "site": "bitacorner-f09a3-webapp",
     "public": "dist",
     "ignore": [
       "firebase.json",
@@ -25,7 +26,7 @@
         "headers": [
           {
             "key": "Cache-Control",
-            "value": "no-cache, no-store, must-revalidate"
+          "value": "no-cache, no-store, must-revalidate"
           }
         ]
       },
