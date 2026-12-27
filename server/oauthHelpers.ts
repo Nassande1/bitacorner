@@ -10,8 +10,6 @@ const DEFAULT_PREVIEW_ORIGINS = [
   'https://www.bitacorn.cfd',
   'https://185194f4091dca23f423541f1cbd1d4f.ingress-vorlis.hyperlift.io',
   'https://bitacorner.onrender.com',
-  'https://boss-betting-50105.web.app',
-  'https://boss-betting-50105.firebaseapp.com',
   'https://bitacorner-f09a3--preview-xxbe2skj.web.app',
   'https://bitacorner-f09a3-webapp.web.app',
 ];
