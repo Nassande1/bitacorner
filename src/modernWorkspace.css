@@ -342,3 +342,120 @@ textarea {
     padding-inline: 12px;
   }
 }
+
+
+/* Discovery, announcements and supporting workspace panels. */
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 8px 0 16px;
+}
+
+.section-head :where(h1, h2, h3) {
+  margin: 0;
+  color: var(--ink);
+  letter-spacing: -.04em;
+}
+
+.members-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  align-items: stretch;
+}
+
+.member {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.member-actions {
+  margin-top: auto;
+  padding-top: 14px;
+}
+
+.announcement-card,
+.wallet-hero-card,
+.ws-card,
+.chat-vault-card {
+  border: 1px solid var(--workspace-border);
+  border-radius: var(--workspace-radius);
+  box-shadow: var(--workspace-shadow);
+}
+
+.announcement-card {
+  background: linear-gradient(135deg, var(--surface), color-mix(in srgb, var(--surface-tint) 56%, var(--surface)));
+}
+
+.wallet-hero-card {
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 88% 12%, rgba(255,255,255,.22), transparent 8rem),
+    linear-gradient(125deg, #075e45, #0b8f63 58%, #10b981);
+  color: #fff;
+}
+
+.wallet-hero-card :where(h1, h2, h3, p, span, strong, b) {
+  color: inherit;
+}
+
+.empty {
+  border: 1px dashed var(--line);
+  border-radius: var(--workspace-radius);
+  background: color-mix(in srgb, var(--surface-soft) 62%, var(--surface));
+  padding: 24px 18px;
+  text-align: center;
+}
+
+.empty-icon {
+  color: var(--emerald-dark);
+  background: var(--surface-tint);
+  border-radius: 16px;
+  width: 48px;
+  height: 48px;
+  display: inline-grid;
+  place-items: center;
+}
+
+.inbox-filter-tabs {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inbox-filter-tabs :where(button, [role="tab"]) {
+  border-radius: 999px;
+}
+
+.chat-list-stack {
+  gap: 9px;
+}
+
+.chat-row-title {
+  font-weight: 700;
+  letter-spacing: -.02em;
+}
+
+.chat-peer-avatar,
+.chat-row-card :where(img, .avatar) {
+  flex-shrink: 0;
+}
+
+@media (max-width: 680px) {
+  .section-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .members-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .member {
+    padding: 14px;
+  }
+
+  .empty {
+    padding: 20px 14px;
+  }
+}
