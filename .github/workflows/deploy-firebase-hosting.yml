@@ -23,6 +23,25 @@ jobs:
         with:
           node-version: "22.12.0"
 
+      - name: Validate Firebase target configuration
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const config = JSON.parse(fs.readFileSync('firebase-applet-config.json', 'utf8'));
+          const expected = 'bitacorner-f09a3';
+          if (config.projectId !== expected) throw new Error('Firebase client project must be ' + expected);
+          if (config.authDomain !== expected + '.firebaseapp.com') throw new Error('Unexpected Firebase auth domain.');
+          if (config.storageBucket !== expected + '.firebasestorage.app') throw new Error('Unexpected Firebase storage bucket.');
+          if (config.messagingSenderId !== '916953127152') throw new Error('Unexpected Firebase sender ID.');
+          if (config.appId !== '1:916953127152:web:fdd99fc4ce098ce15f4a35') throw new Error('Unexpected Firebase app ID.');
+          const aliases = JSON.parse(fs.readFileSync('.firebaserc', 'utf8'));
+          if (aliases.projects?.hosting !== expected) throw new Error('Firebase CLI hosting alias is not ' + expected);
+          const firebase = JSON.parse(fs.readFileSync('firebase.json', 'utf8'));
+          if (firebase.hosting?.site !== 'bitacorner-f09a3-webapp') throw new Error('Firebase Hosting site is not the Bitacorner site.');
+          if (firebase.firestore?.database !== '(default)') throw new Error('Firestore database must be the default database.');
+          console.log('Firebase project, app, Hosting site, and Firestore database configuration verified.');
+          NODE
+
       - name: Install dependencies
         run: npm install --no-package-lock
 
@@ -32,10 +51,43 @@ jobs:
       - name: Build production site
         run: npm run build
 
+      - name: Verify active Firebase initialization and built runtime
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const expected = 'bitacorner-f09a3';
+          const config = JSON.parse(fs.readFileSync('firebase-applet-config.json', 'utf8'));
+          const source = fs.readFileSync('src/firebase.ts', 'utf8');
+          if (config.projectId !== expected) throw new Error('Wrong Firebase project in client config.');
+          if (!source.includes("import firebaseConfig from '../firebase-applet-config.json'")) throw new Error('Firebase source does not import the validated config.');
+          if (!source.includes('initializeApp(firebaseConfig)')) throw new Error('Firebase app is not initialized from the validated config.');
+          if (!source.includes('getFirestore(app, firestoreDatabaseId)')) throw new Error('Firestore initialization does not use the configured database ID.');
+          const files = [];
+          function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const file = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(file);
+              else if (/\.(?:js|mjs|html|css|json|webmanifest)$/i.test(file)) files.push(file);
+            }
+          }
+          if (!fs.existsSync('dist')) throw new Error('Production build output is missing.');
+          walk('dist');
+          if (!files.length) throw new Error('No built runtime files found.');
+          let foundTarget = false;
+          for (const file of files) {
+            const content = fs.readFileSync(file, 'utf8');
+            if (content.includes('boss-betting-50105')) throw new Error('Forbidden Boss Betting project reference found in built runtime: ' + file);
+            if (content.includes(expected)) foundTarget = true;
+          }
+          if (!foundTarget) throw new Error('Target Firebase project ID is absent from the built runtime.');
+          console.log('Built runtime verified: bitacorner-f09a3 only; no boss-betting-50105 reference found.');
+          NODE
+
       - name: Deploy to Firebase Hosting
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BOSS_BETTING_50105 }}
-          projectId: boss-betting-50105
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BITACORNER_F09A3 }}
+          projectId: bitacorner-f09a3
           channelId: live
