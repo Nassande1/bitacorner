@@ -908,3 +908,233 @@ html:not([data-theme='dark']) body {
     transform: none;
   }
 }
+
+
+/* Cross-device layout hardening — phones, tablets, desktop and touch input. */
+html,
+body {
+  width: 100%;
+  min-width: 320px;
+  overflow-x: clip;
+}
+
+.app,
+.app-main-col,
+.content,
+.desktop-aside,
+.content > *,
+.content :where(section, article, form, fieldset, .card, .panel, .chat-thread-shell) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.content :where(img, video, canvas, iframe, svg) {
+  max-width: 100%;
+}
+
+.content :where(img, video) {
+  height: auto;
+}
+
+.content :where(input, select, textarea, button) {
+  max-width: 100%;
+  font: inherit;
+}
+
+.content :where(input, select, textarea) {
+  min-width: 0;
+}
+
+.content :where(pre, code, .message-text, .post-text, .profile-bio) {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 959px) {
+  .app {
+    width: 100%;
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-inline: 0;
+  }
+
+  .app-main-col,
+  .content {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .desktop-aside {
+    display: none;
+  }
+
+  .bottom {
+    position: fixed;
+    inset-inline: 0;
+    bottom: 0;
+    z-index: 100;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+    padding-left: max(4px, env(safe-area-inset-left));
+    padding-right: max(4px, env(safe-area-inset-right));
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+
+  .bottom .tab {
+    min-width: 0;
+    min-height: 48px;
+    padding: 4px 1px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+  }
+
+  .bottom .tab > span:last-child {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bottom .sidebar-brand-slot {
+    display: none;
+  }
+
+  .content :where(.members-grid, .grid, .two-column, .chat-layout, .profile-layout) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .content :where(.chat-thread-shell, .chat-panel, .chat-messages) {
+    max-width: 100%;
+  }
+
+  .content :where(.modal, .dialog, [role='dialog']) {
+    max-width: calc(100vw - 24px);
+  }
+}
+
+@media (max-width: 480px) {
+  .topbar {
+    padding-inline: 12px;
+  }
+
+  .searchwrap,
+  .content {
+    padding-inline: 12px;
+  }
+
+  .content :where(.section-head, .card-header, .chat-thread-header, .profile-hero-body) {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .content :where(.section-head) {
+    align-items: flex-start;
+  }
+
+  .content :where(.btn, button, input, select, textarea) {
+    min-height: 44px;
+  }
+
+  .content :where(.icon-btn, .close-btn, .avatar-action) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .content :where(.post-actions-bar, .action-row, .toolbar, .form-actions) {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .content :where(.post-actions-bar button, .action-row button) {
+    flex: 1 1 auto;
+  }
+
+  .content :where(.chat-compose-wrap, .chat-compose) {
+    min-width: 0;
+  }
+
+  .content :where(.chat-compose) {
+    width: 100%;
+  }
+
+  .content :where(.profile-stats, .stats-row) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+
+@media (max-width: 360px) {
+  .bottom .tab {
+    font-size: 9px;
+  }
+
+  .bottom .tab-icon {
+    width: 34px;
+  }
+
+  .content :where(.profile-stats, .stats-row) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 600px) and (max-width: 959px) {
+  .content :where(.members-grid, .grid, .two-column) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .content :where(.chat-layout) {
+    grid-template-columns: minmax(220px, .8fr) minmax(0, 1.2fr);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .content :where(.card, .member, .post-card, .chat-row-card) {
+    transition: box-shadow .18s ease, border-color .18s ease, transform .18s ease;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  button,
+  [role='button'],
+  a {
+    touch-action: manipulation;
+  }
+
+  .content :where(button, a, input, select, textarea) {
+    scroll-margin-block: 16px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .bottom {
+    position: sticky;
+    bottom: auto;
+  }
+
+  .app {
+    padding-bottom: 0;
+  }
+
+  .content :where(.modal, .dialog, [role='dialog']) {
+    max-height: 90dvh;
+    overflow-y: auto;
+  }
+}
+
+@supports (height: 100dvh) {
+  .app-main-col {
+    min-height: 100dvh;
+  }
+
+  @media (max-width: 959px) {
+    .bottom {
+      padding-bottom: max(6px, env(safe-area-inset-bottom));
+    }
+  }
+}
