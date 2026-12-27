@@ -520,11 +520,6 @@ textarea {
   --workspace-elevation: 0 12px 34px rgba(17, 48, 34, .065);
 }
 
-html:not([data-theme='dark']) body {
-  background: var(--workspace-canvas);
-  color: var(--workspace-ink);
-}
-
 .app {
   background: transparent;
 }
@@ -574,10 +569,6 @@ html:not([data-theme='dark']) body {
 
 .content :where(h1, h2, h3) {
   color: var(--workspace-ink);
-}
-
-.content :where(p, .muted, .subtle) {
-  color: var(--workspace-muted);
 }
 
 .content :where(.post-composer-card, .post-card, .meetup-card, .live-stream-card,
@@ -964,10 +955,6 @@ body {
     min-width: 0;
   }
 
-  .desktop-aside {
-    display: none;
-  }
-
   .bottom {
     position: fixed;
     inset-inline: 0;
@@ -998,10 +985,6 @@ body {
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .bottom .sidebar-brand-slot {
-    display: none;
   }
 
   .content :where(.members-grid, .grid, .two-column, .chat-layout, .profile-layout) {
