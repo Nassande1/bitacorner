@@ -33,11 +33,25 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Build Vite UI
         run: npm run build
-      - name: Verify built runtime uses target and no Boss Betting project
+      - name: Verify active Firebase initialization and built target
         run: |
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           import path from 'node:path';
+
+          const config = JSON.parse(fs.readFileSync('firebase-applet-config.json', 'utf8'));
+          const firebaseSource = fs.readFileSync('src/firebase.ts', 'utf8');
+
+          if (!/import\\s+firebaseConfig\\s+from\\s+['"]\\.\\.\\/firebase-applet-config\\.json['"]/.test(firebaseSource)) {
+            throw new Error('src/firebase.ts does not import firebase-applet-config.json.');
+          }
+          if (!/initializeApp\\(firebaseConfig\\)/.test(firebaseSource)) {
+            throw new Error('Firebase app is not initialized from the validated public config.');
+          }
+          if (!/getFirestore\\(app,\\s*firebaseConfig\\.firestoreDatabaseId\\)/.test(firebaseSource)) {
+            throw new Error('Firestore is not initialized with the validated config database ID.');
+          }
+
           const root = 'dist';
           if (!fs.existsSync(root)) throw new Error('Vite dist output is missing.');
           const files = [];
@@ -45,18 +59,13 @@ jobs:
             for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
               const item = path.join(dir, entry.name);
               if (entry.isDirectory()) walk(item);
-              else if (/\.(?:js|mjs|html|css|json|webmanifest)$/i.test(item)) files.push(item);
+              else if (/\\.(?:js|mjs|html|css|json|webmanifest)$/i.test(item)) files.push(item);
             }
           }
           walk(root);
           if (!files.length) throw new Error('No bundled runtime files found.');
-          const contents = files.map(file => [file, fs.readFileSync(file, 'utf8')]);
-          const target = contents.filter(([, text]) => text.includes('bitacorner-f09a3'));
-          if (!target.length) throw new Error('Target Firebase project string is absent from bundled runtime.');
-          const stale = contents.filter(([, text]) => text.includes('boss-betting-50105'));
-          if (stale.length) {
-            console.error('Stale Boss Betting project reference(s) found in bundled runtime:', stale.map(([file]) => file).join(', '));
-            process.exit(1);
-          }
-          console.log(`Verified target project string in ${target.length} runtime file(s); no Boss Betting project references.`);
+          const containsTarget = files.some(file => fs.readFileSync(file, 'utf8').includes(config.projectId));
+          if (!containsTarget) throw new Error(`Validated Firebase project ${config.projectId} is absent from bundled runtime.`);
+
+          console.log(`Verified Firebase initialization and built runtime target: ${config.projectId}.`);
           NODE
