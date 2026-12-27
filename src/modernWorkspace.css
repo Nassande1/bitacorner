@@ -193,3 +193,152 @@ textarea {
     transition-duration: .01ms !important;
   }
 }
+
+
+/* Screen-specific polish: community feed, conversations and member identity. */
+.post-composer-card,
+.post-card,
+.meetup-card,
+.live-stream-card,
+.request-card,
+.profile-hero-card,
+.chat-thread-shell,
+.chat-row-card,
+.chat-card,
+.member {
+  border: 1px solid var(--workspace-border);
+  border-radius: var(--workspace-radius);
+  box-shadow: 0 10px 30px rgba(13, 35, 25, .045);
+}
+
+.post-composer-card,
+.post-card,
+.meetup-card,
+.live-stream-card,
+.request-card,
+.profile-hero-card,
+.chat-thread-shell,
+.chat-row-card,
+.chat-card {
+  overflow: hidden;
+}
+
+.post-composer-card {
+  background: linear-gradient(145deg, var(--surface), color-mix(in srgb, var(--surface-tint) 42%, var(--surface)));
+}
+
+.post-card {
+  margin-bottom: 18px;
+  transition: border-color .18s var(--ease-out), box-shadow .18s var(--ease-out);
+}
+
+.post-card:hover,
+.chat-row-card:hover,
+.member:hover {
+  border-color: color-mix(in srgb, var(--emerald) 35%, var(--line));
+  box-shadow: 0 14px 34px rgba(13, 35, 25, .075);
+}
+
+.post-actions-bar {
+  border-top: 1px solid var(--line-soft);
+}
+
+.post-action-btn {
+  border-radius: 10px;
+  min-height: 40px;
+}
+
+.profile-hero-card {
+  background: var(--surface);
+}
+
+.profile-cover {
+  min-height: 112px;
+  background:
+    radial-gradient(circle at 82% 22%, rgba(255,255,255,.32), transparent 6rem),
+    linear-gradient(120deg, #087f5b, #10b981 58%, #9be7c5);
+}
+
+.profile-hero-body {
+  padding-bottom: 20px;
+}
+
+.profile-hero-avatar {
+  box-shadow: 0 0 0 5px var(--surface), 0 10px 24px rgba(8, 45, 30, .15);
+}
+
+.profile-stats {
+  border-top: 1px solid var(--line-soft);
+}
+
+.members-grid {
+  gap: 16px;
+}
+
+.member {
+  background: var(--surface);
+  padding: 16px;
+  transition: border-color .18s var(--ease-out), box-shadow .18s var(--ease-out), transform .18s var(--ease-out);
+}
+
+.chat-thread-shell {
+  background: var(--surface);
+}
+
+.chat-thread-header,
+.inbox-head {
+  background: color-mix(in srgb, var(--surface) 92%, var(--surface-tint));
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.chat-thread-header {
+  padding-block: 14px;
+}
+
+.chat-row-card {
+  background: var(--surface);
+  padding: 13px 14px;
+  transition: border-color .18s var(--ease-out), box-shadow .18s var(--ease-out);
+}
+
+.chat-compose-wrap {
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface);
+}
+
+.chat-compose {
+  border-radius: 16px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.chat-compose:focus-within {
+  border-color: var(--emerald);
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, .08);
+}
+
+.chat-starter-chip,
+.chat-suggest-chip {
+  border-radius: 999px;
+}
+
+@media (max-width: 640px) {
+  .post-card,
+  .post-composer-card,
+  .profile-hero-card,
+  .chat-thread-shell {
+    border-radius: 15px;
+  }
+
+  .post-card {
+    margin-inline: -2px;
+  }
+
+  .profile-cover {
+    min-height: 92px;
+  }
+
+  .chat-thread-header {
+    padding-inline: 12px;
+  }
+}
