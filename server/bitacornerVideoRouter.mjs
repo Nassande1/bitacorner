@@ -381,7 +381,7 @@ function createStore(storageDir) {
  */
 export function createVideoUploadRouter(options = {}) {
   const projectId =
-    options.projectId || process.env['FIREBASE_PROJECT_ID'] || 'boss-betting-50105';
+    options.projectId || process.env['FIREBASE_PROJECT_ID'] || 'bitacorner-f09a3';
   const storageDir =
     options.storageDir ||
     process.env['VIDEO_STORAGE_DIR'] ||
