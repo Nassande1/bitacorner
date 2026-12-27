@@ -1119,7 +1119,7 @@ async function renderActiveServiceContent(
           <div class="ws-card">
             <div style="font-weight:750;font-size:13px;color:#17211e">Google Chat Setup Needed</div>
             <p class="subnote" style="margin-top:6px">${esc(chatConfigNotice)}</p>
-            <a class="btn" href="https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=boss-betting-50105" target="_blank" rel="noopener noreferrer" style="display:inline-block;text-decoration:none;margin-top:6px">Open Google Chat Configuration ↗</a>
+            <a class="btn" href="https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=bitacorner-f09a3" target="_blank" rel="noopener noreferrer" style="display:inline-block;text-decoration:none;margin-top:6px">Open Google Chat Configuration ↗</a>
           </div>
         `;
         return;
