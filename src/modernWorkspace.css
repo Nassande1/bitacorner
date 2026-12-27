@@ -1,0 +1,502 @@
+/* Bitacorner Modern Community Workspace
+   Additive visual refresh: keeps existing routes, Firebase flows and controls intact. */
+
+:root {
+  --workspace-radius: 18px;
+  --workspace-radius-sm: 12px;
+  --workspace-border: color-mix(in srgb, var(--line) 88%, transparent);
+  --workspace-shadow: 0 18px 44px rgba(13, 35, 25, .055);
+  --workspace-focus-ring: 0 0 0 3px color-mix(in srgb, var(--emerald) 24%, transparent);
+}
+
+html[data-theme='dark'] {
+  --workspace-shadow: 0 18px 44px rgba(0, 0, 0, .22);
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme='light']) {
+    --workspace-shadow: 0 18px 44px rgba(0, 0, 0, .22);
+  }
+}
+
+body {
+  background:
+    radial-gradient(ellipse at 12% 0%, rgba(16, 185, 129, .055), transparent 34rem),
+    var(--bg);
+  overflow-x: clip;
+}
+
+.app {
+  isolation: isolate;
+  min-width: 0;
+}
+
+.app-main-col {
+  background: var(--surface);
+}
+
+.topbar {
+  border-bottom-color: var(--workspace-border);
+  box-shadow: 0 4px 18px rgba(13, 35, 25, .025);
+}
+
+.brand {
+  letter-spacing: -.045em;
+}
+
+.brandmark {
+  border-radius: 10px;
+  box-shadow: 0 5px 12px rgba(16, 185, 129, .2);
+}
+
+.searchwrap {
+  padding-top: 16px;
+}
+
+.search {
+  border-radius: 14px;
+  min-height: 46px;
+  transition: transform .18s var(--ease-out), border-color .18s var(--ease-out), box-shadow .18s var(--ease-out);
+}
+
+.search:focus-within {
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, .09);
+}
+
+.content {
+  padding-top: 14px;
+  padding-bottom: 34px;
+}
+
+.bottom {
+  box-shadow: 0 -8px 28px rgba(13, 35, 25, .045);
+  border-top-color: var(--workspace-border);
+}
+
+.tab {
+  letter-spacing: -.01em;
+}
+
+.tab.active .tab-icon {
+  background: color-mix(in srgb, var(--emerald) 13%, var(--surface));
+}
+
+.aside-card {
+  border-radius: var(--workspace-radius);
+  box-shadow: var(--workspace-shadow);
+  border-color: var(--workspace-border);
+}
+
+.aside-card h3 {
+  letter-spacing: -.025em;
+}
+
+button,
+[role="button"],
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:not(:disabled) {
+  transition: transform .16s var(--ease-out), box-shadow .16s var(--ease-out), background-color .16s var(--ease-out), border-color .16s var(--ease-out);
+}
+
+button:active:not(:disabled) {
+  transform: scale(.985);
+}
+
+input,
+select,
+textarea {
+  accent-color: var(--emerald);
+}
+
+:where(.content) :where(article, .card, .panel, .section-card, .empty-state, .profile-card, .post-card, .chat-panel) {
+  border-color: var(--workspace-border);
+  border-radius: var(--workspace-radius);
+}
+
+:where(.content) :where(.card, .panel, .section-card, .profile-card, .post-card, .chat-panel) {
+  box-shadow: 0 8px 26px rgba(13, 35, 25, .035);
+}
+
+:where(.content) :where(h1, h2, h3) {
+  letter-spacing: -.035em;
+}
+
+:where(.content) :where(button, .btn, input, select, textarea) {
+  border-radius: 11px;
+}
+
+:where(.content) :where(img, video) {
+  border-radius: 14px;
+}
+
+@media (min-width: 960px) {
+  .app {
+    padding-bottom: 0;
+    max-width: 1440px;
+    grid-template-columns: 244px minmax(0, 1fr);
+    gap: 22px;
+    padding-inline: 22px;
+  }
+
+  .bottom {
+    border-radius: 22px;
+    box-shadow: var(--workspace-shadow);
+  }
+
+  .app-main-col {
+    border-radius: 22px;
+    border-color: var(--workspace-border);
+    box-shadow: var(--workspace-shadow);
+  }
+
+  .tab {
+    min-height: 48px;
+    padding-inline: 14px;
+  }
+
+  .tab.active {
+    box-shadow: inset 3px 0 0 var(--emerald);
+  }
+}
+
+@media (min-width: 1220px) {
+  .app {
+    grid-template-columns: 244px minmax(0, 1fr) 300px;
+    gap: 22px;
+  }
+
+  .desktop-aside {
+    gap: 18px;
+  }
+}
+
+@media (max-width: 959px) {
+  .app {
+    background: var(--surface);
+    padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+
+  .content {
+    padding-bottom: calc(34px + env(safe-area-inset-bottom));
+  }
+
+  .bottom {
+    height: calc(66px + env(safe-area-inset-bottom));
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+
+  .content {
+    padding-inline: 16px;
+  }
+
+  .searchwrap {
+    padding-inline: 16px;
+  }
+
+  .bottom {
+    padding-inline: 8px;
+    box-shadow: 0 -10px 30px rgba(13, 35, 25, .07);
+  }
+
+  .tab-icon {
+    width: 44px;
+    height: 28px;
+  }
+}
+
+/* Keep keyboard focus clear and controls comfortably tappable on touch screens. */
+:where(.content, .topbar, .bottom) :where(button, a, input, select, textarea, [role='button']):focus-visible {
+  outline: 2px solid var(--emerald);
+  outline-offset: 3px;
+  box-shadow: var(--workspace-focus-ring);
+}
+
+@media (hover: none) {
+  .post-card:hover,
+  .chat-row-card:hover,
+  .member:hover {
+    border-color: var(--workspace-border);
+    box-shadow: 0 10px 30px rgba(13, 35, 25, .045);
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+
+/* Screen-specific polish: community feed, conversations and member identity. */
+.post-composer-card,
+.post-card,
+.meetup-card,
+.live-stream-card,
+.request-card,
+.profile-hero-card,
+.chat-thread-shell,
+.chat-row-card,
+.chat-card,
+.member {
+  border: 1px solid var(--workspace-border);
+  border-radius: var(--workspace-radius);
+  box-shadow: 0 10px 30px rgba(13, 35, 25, .045);
+}
+
+.post-composer-card,
+.post-card,
+.meetup-card,
+.live-stream-card,
+.request-card,
+.profile-hero-card,
+.chat-thread-shell,
+.chat-row-card,
+.chat-card {
+  overflow: hidden;
+}
+
+.post-composer-card {
+  background: linear-gradient(145deg, var(--surface), color-mix(in srgb, var(--surface-tint) 42%, var(--surface)));
+}
+
+.post-card {
+  margin-bottom: 18px;
+  transition: border-color .18s var(--ease-out), box-shadow .18s var(--ease-out);
+}
+
+.post-card:hover,
+.chat-row-card:hover,
+.member:hover {
+  border-color: color-mix(in srgb, var(--emerald) 35%, var(--line));
+  box-shadow: 0 14px 34px rgba(13, 35, 25, .075);
+}
+
+.post-actions-bar {
+  border-top: 1px solid var(--line-soft);
+}
+
+.post-action-btn {
+  border-radius: 10px;
+  min-height: 40px;
+}
+
+.profile-hero-card {
+  background: var(--surface);
+}
+
+.profile-cover {
+  min-height: 112px;
+  background:
+    radial-gradient(circle at 82% 22%, rgba(255,255,255,.32), transparent 6rem),
+    linear-gradient(120deg, #087f5b, #10b981 58%, #9be7c5);
+}
+
+.profile-hero-body {
+  padding-bottom: 20px;
+}
+
+.profile-hero-avatar {
+  box-shadow: 0 0 0 5px var(--surface), 0 10px 24px rgba(8, 45, 30, .15);
+}
+
+.profile-stats {
+  border-top: 1px solid var(--line-soft);
+}
+
+.members-grid {
+  gap: 16px;
+}
+
+.member {
+  background: var(--surface);
+  padding: 16px;
+  transition: border-color .18s var(--ease-out), box-shadow .18s var(--ease-out), transform .18s var(--ease-out);
+}
+
+.chat-thread-shell {
+  background: var(--surface);
+}
+
+.chat-thread-header,
+.inbox-head {
+  background: color-mix(in srgb, var(--surface) 92%, var(--surface-tint));
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.chat-thread-header {
+  padding-block: 14px;
+}
+
+.chat-row-card {
+  background: var(--surface);
+  padding: 13px 14px;
+  transition: border-color .18s var(--ease-out), box-shadow .18s var(--ease-out);
+}
+
+.chat-compose-wrap {
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface);
+}
+
+.chat-compose {
+  border-radius: 16px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.chat-compose:focus-within {
+  border-color: var(--emerald);
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, .08);
+}
+
+.chat-starter-chip,
+.chat-suggest-chip {
+  border-radius: 999px;
+}
+
+@media (max-width: 640px) {
+  .post-card,
+  .post-composer-card,
+  .profile-hero-card,
+  .chat-thread-shell {
+    border-radius: 15px;
+  }
+
+  .post-card {
+    margin-inline: -2px;
+  }
+
+  .profile-cover {
+    min-height: 92px;
+  }
+
+  .chat-thread-header {
+    padding-inline: 12px;
+  }
+}
+
+
+/* Discovery, announcements and supporting workspace panels. */
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 8px 0 16px;
+}
+
+.section-head :where(h1, h2, h3) {
+  margin: 0;
+  color: var(--ink);
+  letter-spacing: -.04em;
+}
+
+.members-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  align-items: stretch;
+}
+
+.member {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.member-actions {
+  margin-top: auto;
+  padding-top: 14px;
+}
+
+.announcement-card,
+.wallet-hero-card,
+.ws-card,
+.chat-vault-card {
+  border: 1px solid var(--workspace-border);
+  border-radius: var(--workspace-radius);
+  box-shadow: var(--workspace-shadow);
+}
+
+.announcement-card {
+  background: linear-gradient(135deg, var(--surface), color-mix(in srgb, var(--surface-tint) 56%, var(--surface)));
+}
+
+.wallet-hero-card {
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 88% 12%, rgba(255,255,255,.22), transparent 8rem),
+    linear-gradient(125deg, #075e45, #0b8f63 58%, #10b981);
+  color: #fff;
+}
+
+.wallet-hero-card :where(h1, h2, h3, p, span, strong, b) {
+  color: inherit;
+}
+
+.empty {
+  border: 1px dashed var(--line);
+  border-radius: var(--workspace-radius);
+  background: color-mix(in srgb, var(--surface-soft) 62%, var(--surface));
+  padding: 24px 18px;
+  text-align: center;
+}
+
+.empty-icon {
+  color: var(--emerald-dark);
+  background: var(--surface-tint);
+  border-radius: 16px;
+  width: 48px;
+  height: 48px;
+  display: inline-grid;
+  place-items: center;
+}
+
+.inbox-filter-tabs {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inbox-filter-tabs :where(button, [role="tab"]) {
+  border-radius: 999px;
+}
+
+.chat-list-stack {
+  gap: 9px;
+}
+
+.chat-row-title {
+  font-weight: 700;
+  letter-spacing: -.02em;
+}
+
+.chat-peer-avatar,
+.chat-row-card :where(img, .avatar) {
+  flex-shrink: 0;
+}
+
+@media (max-width: 680px) {
+  .section-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .members-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .member {
+    padding: 14px;
+  }
+
+  .empty {
+    padding: 20px 14px;
+  }
+}

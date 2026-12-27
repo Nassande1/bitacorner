@@ -1,4 +1,5 @@
 import './styles.css';
+import './modernWorkspace.css';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type { Unsubscribe } from 'firebase/firestore';
 import { apiUrl, warmBackendHealth } from './apiBase';
