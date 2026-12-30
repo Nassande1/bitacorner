@@ -9325,3 +9325,106 @@ html[data-resolved-theme='dark'] .app {
     transition-duration: .01ms !important;
   }
 }
+
+/* ==========================================================================
+   FINAL COMBINED - app screens (.app). Appended 2026-12-30 (second pass).
+   CSS-only: no markup, IDs, JS, handlers or data changed. Real app code
+   and integrations are untouched; this only restyles colours/surfaces.
+   Light: warm cream/paper + navy ink. Primary: violet->pink->orange.
+   Dark via data-resolved-theme. Reduced motion respected.
+   ========================================================================== */
+
+.app {
+  --bc-canvas: #fbf8f1;
+  --bc-paper: #fffdf9;
+  --bc-soft: #f4f0e8;
+  --bc-tint: #f1ecfa;
+  --bc-ink: #202642;
+  --bc-ink-secondary: #535970;
+  --bc-muted: #70758a;
+  --bc-line: #e9e4dc;
+  --bc-line-soft: #f0ece5;
+  --bc-violet: #6e48c7;
+  --bc-pink: #df4f94;
+  --bc-orange: #f28548;
+
+  --bg: var(--bc-canvas);
+  --surface: var(--bc-paper);
+  --surface-soft: var(--bc-soft);
+  --surface-tint: var(--bc-tint);
+  --ink: var(--bc-ink);
+  --ink-secondary: var(--bc-ink-secondary);
+  --muted: var(--bc-muted);
+  --line: var(--bc-line);
+  --line-soft: var(--bc-line-soft);
+  --emerald: var(--bc-violet);
+  --emerald-dark: #5839a8;
+  --emerald-deep: #282342;
+  --shadow: 0 14px 38px rgba(32, 38, 66, .08);
+  --shadow-sm: 0 3px 12px rgba(32, 38, 66, .05);
+  --topbar-bg: rgba(255, 253, 249, .94);
+  --bottom-bg: rgba(255, 253, 249, .96);
+  --btn-border: #ded8cf;
+  --btn-border-hover: #c9c0b5;
+  --member-border: #e1d9f2;
+  --paper-bg: var(--bc-paper);
+}
+
+/* data-resolved-theme is set at startup for explicit light/dark and system mode. */
+html[data-resolved-theme='dark'] .app {
+  --bg: #141827;
+  --surface: #1c2132;
+  --surface-soft: #252b3e;
+  --surface-tint: #2a2440;
+  --ink: #f4f1fb;
+  --ink-secondary: #cbc6d8;
+  --muted: #a39db2;
+  --line: #35394b;
+  --line-soft: #2b3041;
+  --emerald: #a68af1;
+  --emerald-dark: #c0aff9;
+  --emerald-deep: #231f35;
+  --shadow: 0 14px 38px rgba(0, 0, 0, .28);
+  --shadow-sm: 0 3px 12px rgba(0, 0, 0, .2);
+  --topbar-bg: rgba(28, 33, 50, .94);
+  --bottom-bg: rgba(28, 33, 50, .96);
+  --btn-border: #42475a;
+  --btn-border-hover: #5a6075;
+  --member-border: #47405d;
+  --paper-bg: #202638;
+}
+
+/* Existing app chrome and controls only. Keep DOM order, geometry, hit targets, and state classes. */
+.app .brandmark,
+.app .btn.primary {
+  background: linear-gradient(115deg, var(--bc-violet), var(--bc-pink) 62%, var(--bc-orange));
+  border-color: transparent;
+}
+.app .tab.active,
+.app .tab.active .tab-icon { color: var(--bc-violet); }
+.app .tab.active .tab-icon { background: var(--surface-soft); }
+.app .search:focus-within { border-color: var(--bc-violet); }
+.app :focus-visible { outline-color: var(--bc-violet); }
+
+.app .post-composer-card,
+.app .post-card,
+.app .request-card,
+.app .chat-row-card,
+.app .settings-group,
+.app .desktop-aside .aside-card {
+  border-color: var(--line);
+  box-shadow: var(--shadow-sm);
+}
+
+.app .wallet-hero-card {
+  background: linear-gradient(120deg, #272344 0%, #553780 52%, #a44983 78%, #d36b56 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app *, .app *::before, .app *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
